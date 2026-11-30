@@ -63,10 +63,15 @@ function DigestCard({ digest, testing, testEmail, testSlack, onChanged, setNotic
     }
   }
 
+  // const targets = [
+  //   digest.slackConfigured ? 'Slack' : null,
+  //   digest.emailCount > 0 ? `${digest.emailCount} email recipient${digest.emailCount > 1 ? 's' : ''}` : null,
+  // ].filter(Boolean);
+
   const targets = [
-    digest.slackConfigured ? 'Slack' : null,
-    digest.emailCount > 0 ? `${digest.emailCount} email recipient${digest.emailCount > 1 ? 's' : ''}` : null,
-  ].filter(Boolean);
+  digest.slackConfigured ? 'Slack' : null,
+  digest.emailCount > 0 ? `${digest.emailCount} client email recipient${digest.emailCount > 1 ? 's' : ''}` : null,
+].filter(Boolean);
 
   const approve = () => {
     if (!window.confirm(`Send this REAL report to ${targets.join(' and ')} for ${digest.clientName}?`)) return;
@@ -90,6 +95,16 @@ function DigestCard({ digest, testing, testEmail, testSlack, onChanged, setNotic
       setNotice(`Test for ${digest.clientName} → ${parts.join(', ')}`);
     });
   };
+
+
+  const sendTeam = () => {
+  if (!window.confirm(`Send the team copy to ${digest.teamCount} team recipient${digest.teamCount > 1 ? 's' : ''} now?`)) return;
+  run(async () => {
+    const res = await api.post(`/api/digests/${digest.id}/send-team`, {});
+    setNotice(res.data.status === 'sent' ? `Team copy sent for ${digest.clientName}.` : `Team copy failed for ${digest.clientName}. See the card.`);
+    await onChanged();
+  });
+};
 
   return (
     <div className="card" style={{ marginBottom: 16 }}>
@@ -116,6 +131,7 @@ function DigestCard({ digest, testing, testEmail, testSlack, onChanged, setNotic
         <textarea className="field-textarea" rows={6} value={slackText} disabled={!editable || busy} onChange={e => setSlackText(e.target.value)} />
       </div>
 
+      <DeliveryTag name="Team copy" info={digest.teamDelivery} />
       <DeliveryTag name="Email" info={digest.delivery?.email} />
         <DeliveryTag name="Slack" info={digest.delivery?.slack} />
       {digest.status === 'sent' && digest.approvedBy && <p className="form-hint">Approved by {digest.approvedBy}.</p>}
@@ -142,6 +158,17 @@ function DigestCard({ digest, testing, testEmail, testSlack, onChanged, setNotic
           {!testing && !digest.weeklyReport && <span className="subtitle">Weekly reports are OFF for this client. Turn on Testing mode to send a test, or switch them on in Delivery settings.</span>}
         </div>
       )}
+
+      {digest.teamCount > 0 && digest.status !== 'discarded' && (
+  <div className="controls-row" style={{ marginTop: 12, marginBottom: 0 }}>
+    <button className="btn btn-secondary btn-sm" disabled={busy} onClick={sendTeam}>
+      {digest.teamDelivery?.status === 'sent' ? 'Resend team copy' : 'Send team copy now'}
+    </button>
+    <span className="subtitle">
+      {digest.teamCount} team recipient{digest.teamCount > 1 ? 's' : ''} · the team copy goes out automatically when a weekly draft is created
+    </span>
+  </div>
+)}
       {digest.status === 'discarded' && (
   <div className="controls-row" style={{ marginTop: 12, marginBottom: 0 }}>
     <button
@@ -160,6 +187,7 @@ function DigestCard({ digest, testing, testEmail, testSlack, onChanged, setNotic
 function DeliveryRow({ row, onSaved, setNotice }) {
   const [webhook, setWebhook] = useState('');
   const [emails, setEmails] = useState((row.emailRecipients || []).join(', '));
+  const [teamList, setTeamList] = useState((row.teamEmails || []).join(', '));
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState(null);
   const [loginUser, setLoginUser] = useState(row.loginUsername || '');
@@ -198,20 +226,35 @@ function DeliveryRow({ row, onSaved, setNotice }) {
           : 'OFF: no draft is created and nothing is sent for this client.'}
       </p>
 
-      <div className="form-group" style={{ marginTop: 14 }}>
-        <Toggle checked={row.emailEnabled} disabled={busy} label="Send by email (main)" onChange={v => save({ emailEnabled: v })} />
-        <input
-            className="field-input"
-            style={{ marginTop: 8 }}
-            type="text"
-            name="digest-recipients"
-            autoComplete="off"
-            value={emails}
-            onChange={e => setEmails(e.target.value)}
-            placeholder="name@company.com, other@company.com"
-            />
-        <p className="form-hint">Separate with commas. Up to 10. Everyone listed sees the other addresses.</p>
-      </div>
+      <div className="form-group">
+  <Toggle checked={row.emailEnabled} disabled={busy} label="Send by email (main)" onChange={v => save({ emailEnabled: v })} />
+
+  <label style={{ marginTop: 12 }}>Team emails: sent automatically, no draft</label>
+  <input
+    className="field-input"
+    type="text"
+    name="digest-team-emails"
+    autoComplete="off"
+    value={teamList}
+    onChange={e => setTeamList(e.target.value)}
+    placeholder="teammate@digi-tx.com, other@digi-tx.com"
+  />
+  <p className="form-hint">
+    Your own staff. They get the weekly report from the sending address as soon as it is created. The client's login is never included.
+  </p>
+
+  <label style={{ marginTop: 12 }}>Client emails: sent only after you review and approve the draft</label>
+  <input
+    className="field-input"
+    type="text"
+    name="digest-client-emails"
+    autoComplete="off"
+    value={emails}
+    onChange={e => setEmails(e.target.value)}
+    placeholder="name@company.com, other@company.com"
+  />
+  <p className="form-hint">Separate with commas. Up to 10 per list. Everyone on a list sees the other addresses on that list.</p>
+</div>
 
       <div className="form-group">
         <Toggle checked={row.slackEnabled} disabled={busy} label="Also send to Slack (optional)" onChange={v => save({ slackEnabled: v })} />
@@ -273,6 +316,7 @@ function DeliveryRow({ row, onSaved, setNotice }) {
         <button className="btn btn-sm" disabled={busy} onClick={() => save({
   ...(webhook.trim() ? { slackWebhookUrl: webhook.trim() } : {}),
   emailRecipients: emails,
+  teamEmails: teamList,
   loginUsername: loginUser,
   ...(loginPw.trim() ? { loginPassword: loginPw.trim() } : {}),
 })}>
