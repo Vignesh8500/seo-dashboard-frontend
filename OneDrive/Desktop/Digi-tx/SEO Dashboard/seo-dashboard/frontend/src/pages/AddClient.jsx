@@ -1,10 +1,12 @@
 import { useState } from 'react';
 import { useNavigate } from 'react-router-dom';
+import { Eye, EyeOff } from 'lucide-react';
 import api from '../api';
 
 export default function AddClient() {
   const navigate = useNavigate();
-  const [form, setForm] = useState({ name: '', ga4PropertyId: '', gscSiteUrl: '', semrushDomain: '' });
+  const [form, setForm] = useState({ name: '', ga4PropertyId: '', gscSiteUrl: '', semrushDomain: '', cmsApiKey: '' });
+  const [showCmsKey, setShowCmsKey] = useState(false);
   const [error, setError] = useState(null);
   const [loading, setLoading] = useState(false);
 
@@ -59,6 +61,32 @@ export default function AddClient() {
             <label>Semrush Domain <span style={{ color: 'var(--text-dim)', fontWeight: 400 }}>(optional)</span></label>
             <input value={form.semrushDomain} onChange={e => update('semrushDomain', e.target.value)} placeholder="clientsite.com — leave blank if not on your plan" />
             <p className="form-hint">Requires an API-enabled Semrush plan. Leave blank if you don't have one yet.</p>
+        </div>
+
+        <div className="form-group">
+          <label>Webflow/WordPress API key <span style={{ color: 'var(--text-dim)', fontWeight: 400 }}>(optional)</span></label>
+          <div className="input-with-toggle">
+            <input
+              type={showCmsKey ? 'text' : 'password'}
+              autoComplete="off"
+              data-lpignore="true"
+              data-1p-ignore="true"
+              value={form.cmsApiKey}
+              onChange={e => update('cmsApiKey', e.target.value)}
+              placeholder="Webflow Site Token, or WordPress username:app_password"
+            />
+            <button
+              type="button"
+              className="input-toggle"
+              onClick={() => setShowCmsKey(s => !s)}
+              title={showCmsKey ? 'Hide API key' : 'Show API key'}
+            >
+              {showCmsKey ? <EyeOff size={16} /> : <Eye size={16} />}
+            </button>
+          </div>
+          <p className="form-hint">
+            Used to fetch published &amp; updated pages/blogs for Work Done &amp; SEO reports. Webflow: paste Site API Token. WordPress: paste <code>username:application_password</code>.
+          </p>
         </div>
 
         <button className="btn" disabled={loading} style={{ width: '100%', justifyContent: 'center' }}>

@@ -92,7 +92,7 @@ export default function Dashboard() {
     );
   }
 
-  const { client, data, insights, updatedAt } = state.data;
+  const { client, cms, data, insights, updatedAt } = state.data;
   const totalSessions = data.traffic.reduce((s, r) => s + r.sessions, 0);
   const totalConversions = data.traffic.reduce((s, r) => s + r.conversions, 0);
 
@@ -136,9 +136,10 @@ export default function Dashboard() {
 </div>
       </div>
 
+      <Changes clientId={clientId} cms={cms} />
+
       <div className="card" style={{ marginBottom: 16 }}>
         <div className="metric-label" style={{ marginBottom: 12 }}>Traffic trend — GA4</div>
-        <Changes clientId={clientId} />
         <ResponsiveContainer width="100%" height={260}>
           <LineChart data={chartData}>
             <CartesianGrid stroke="var(--border)" strokeDasharray="3 3" />

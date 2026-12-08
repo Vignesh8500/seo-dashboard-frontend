@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
-import { ArrowUp, ArrowDown } from 'lucide-react';
+import { ArrowUp, ArrowDown, ExternalLink, KeyRound } from 'lucide-react';
 import api from '../api';
+import { useAuth } from '../AuthContext';
 
 const DEFAULTS = {
   days: '28',
@@ -107,11 +108,48 @@ function MoverList({ title, items, mode, tone, isPage }) {
   );
 }
 
-export default function Changes({ clientId }) {
+function WorkDoneList({ title, items, emptyText }) {
+  return (
+    <div>
+      <div className="mover-title">{title} ({items.length})</div>
+      {items.length === 0 && <p className="subtitle">{emptyText}</p>}
+      {items.map((item, idx) => (
+        <div className="mover-item" key={`${item.url}-${idx}`}>
+          <div className="query-row">
+            <span>
+              <a
+                href={item.url}
+                target="_blank"
+                rel="noreferrer"
+                style={{ color: 'var(--text)', textDecoration: 'none', fontWeight: 500, display: 'inline-flex', alignItems: 'center', gap: 5 }}
+              >
+                {item.title}
+                <ExternalLink size={12} style={{ color: 'var(--text-dim)', flexShrink: 0 }} />
+              </a>
+              <span className="why" style={{ display: 'block' }}>{item.type} · {item.url}</span>
+            </span>
+            <span style={{ color: 'var(--text-dim)' }}>{item.date ? day(item.date) : ''}</span>
+          </div>
+        </div>
+      ))}
+    </div>
+  );
+}
+
+export default function Changes({ clientId, cms }) {
+  const { user } = useAuth();
+  const isAdmin = user?.role === 'admin';
   const [draft, setDraft] = useState(DEFAULTS);
   const [applied, setApplied] = useState(DEFAULTS);
   const [formError, setFormError] = useState(null);
   const [state, setState] = useState({ loading: true, error: null, data: null });
+  const [reloadTick, setReloadTick] = useState(0);
+
+  // Admin inline CMS key editor
+  const [editingCms, setEditingCms] = useState(false);
+  const [cmsKeyInput, setCmsKeyInput] = useState('');
+  const [cmsSaving, setCmsSaving] = useState(false);
+  const [cmsError, setCmsError] = useState(null);
 
   useEffect(() => {
     let cancelled = false;
@@ -138,7 +176,38 @@ export default function Changes({ clientId }) {
       });
 
     return () => { cancelled = true; };
-  }, [clientId, applied]);
+  }, [clientId, applied, reloadTick]);
+
+  async function saveCmsKey(e) {
+    e.preventDefault();
+    setCmsSaving(true);
+    setCmsError(null);
+    try {
+      await api.put(`/api/clients/${clientId}/cms`, { cmsApiKey: cmsKeyInput });
+      setCmsKeyInput('');
+      setEditingCms(false);
+      setReloadTick(t => t + 1);
+    } catch (err) {
+      setCmsError(err.response?.data?.message || 'Could not save CMS API key.');
+    } finally {
+      setCmsSaving(false);
+    }
+  }
+
+  async function removeCmsKey() {
+    if (!window.confirm('Remove the saved Webflow/WordPress API key for this client?')) return;
+    setCmsSaving(true);
+    setCmsError(null);
+    try {
+      await api.put(`/api/clients/${clientId}/cms`, { cmsApiKey: '' });
+      setEditingCms(false);
+      setReloadTick(t => t + 1);
+    } catch (err) {
+      setCmsError(err.response?.data?.message || 'Could not remove CMS API key.');
+    } finally {
+      setCmsSaving(false);
+    }
+  }
 
   const set = (k, v) => setDraft(d => ({ ...d, [k]: v }));
 
@@ -162,7 +231,51 @@ export default function Changes({ clientId }) {
 
   return (
     <div className="card" style={{ marginBottom: 16 }}>
-      <div className="metric-label" style={{ marginBottom: 10 }}>What changed</div>
+      <div className="digest-head" style={{ marginBottom: 10 }}>
+        <div className="metric-label" style={{ marginBottom: 0 }}>Work Done / What changed</div>
+        {isAdmin && (
+          <button
+            type="button"
+            className="btn btn-secondary btn-sm"
+            onClick={() => { setEditingCms(v => !v); setCmsError(null); }}
+          >
+            <KeyRound size={13} />
+            {(data?.workDone?.connected ?? cms?.connected) ? 'Update CMS API key' : 'Connect Webflow / WordPress'}
+          </button>
+        )}
+      </div>
+
+      {editingCms && isAdmin && (
+        <form className="why-box" onSubmit={saveCmsKey} style={{ marginBottom: 14 }}>
+          <div className="form-group" style={{ marginBottom: 8 }}>
+            <label>Webflow/WordPress API key</label>
+            <input
+              type="password"
+              autoComplete="off"
+              value={cmsKeyInput}
+              onChange={e => setCmsKeyInput(e.target.value)}
+              placeholder="Webflow Site Token, or WordPress username:application_password"
+            />
+            <p className="form-hint">
+              Webflow: Site Token with <code>sites:read</code>, <code>pages:read</code>, <code>cms:read</code>. WordPress: <code>username:application_password</code>.
+            </p>
+          </div>
+          {cmsError && <div className="alert alert-error" style={{ marginBottom: 8 }}>{cmsError}</div>}
+          <div className="controls-row" style={{ marginBottom: 0 }}>
+            <button type="submit" className="btn btn-sm" disabled={cmsSaving || !cmsKeyInput.trim()}>
+              {cmsSaving ? 'Verifying…' : 'Verify & save key'}
+            </button>
+            {(data?.workDone?.connected ?? cms?.connected) && (
+              <button type="button" className="btn btn-secondary btn-sm" disabled={cmsSaving} onClick={removeCmsKey}>
+                Remove key
+              </button>
+            )}
+            <button type="button" className="btn btn-secondary btn-sm" onClick={() => setEditingCms(false)}>
+              Cancel
+            </button>
+          </div>
+        </form>
+      )}
 
       <div className="controls-row">
         <div className="seg">
@@ -227,6 +340,43 @@ export default function Changes({ clientId }) {
                 ))}
             </div>
             )}
+
+            <div className="why-box" style={{ marginBottom: 16 }}>
+              <div className="digest-head" style={{ marginBottom: 8 }}>
+                <div className="mover-title" style={{ margin: 0 }}>
+                  Work Done {data.workDone?.platform ? `— ${data.workDone.platform === 'webflow' ? 'Webflow' : 'WordPress'}` : ''}
+                </div>
+                {data.workDone?.connected && (
+                  <span className="subtitle">
+                    {data.workDone.published?.length || 0} published · {data.workDone.updated?.length || 0} updated
+                  </span>
+                )}
+              </div>
+              {!data.workDone?.connected && (
+                <p className="subtitle" style={{ margin: 0 }}>
+                  No Webflow or WordPress API key connected for this client yet.
+                </p>
+              )}
+              {data.workDone?.error && (
+                <div className="alert alert-error" style={{ marginTop: 8, marginBottom: 8 }}>
+                  Could not fetch CMS changes: {data.workDone.error}
+                </div>
+              )}
+              {data.workDone?.connected && !data.workDone?.error && (
+                <div className="grid grid-2">
+                  <WorkDoneList
+                    title="Published"
+                    items={data.workDone.published || []}
+                    emptyText="No new pages or posts published in this period."
+                  />
+                  <WorkDoneList
+                    title="Updated / Optimized"
+                    items={data.workDone.updated || []}
+                    emptyText="No existing pages or posts updated in this period."
+                  />
+                </div>
+              )}
+            </div>
 
             <div className="metric-label" style={{ marginBottom: 8 }}>Search queries</div>
             <div className="grid grid-2">

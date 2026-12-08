@@ -43,12 +43,11 @@ function Topbar({ theme, setTheme }) {
       </Link>
 
       <div className="topbar-actions">
-        {user?.role === 'admin' && (
-          <>
+        {user && (
           <Link to="/digests" className="btn btn-secondary btn-sm">Digests</Link>
-            <Link to="/users" className="btn btn-secondary btn-sm"><UsersIcon size={14} /> Users</Link>
-            
-          </>
+        )}
+        {user?.role === 'admin' && (
+          <Link to="/users" className="btn btn-secondary btn-sm"><UsersIcon size={14} /> Users</Link>
         )}
         {user && (
           <>
@@ -89,7 +88,7 @@ export default function App() {
               <Route path="/" element={<RequireAuth><ClientList /></RequireAuth>} />
               <Route path="/add" element={<RequireAuth adminOnly><AddClient /></RequireAuth>} />
               <Route path="/users" element={<RequireAuth adminOnly><Users /></RequireAuth>} />
-              <Route path="/digests" element={<RequireAuth adminOnly><Digests /></RequireAuth>} />
+              <Route path="/digests" element={<RequireAuth><Digests /></RequireAuth>} />
               <Route path="/dashboard/:clientId" element={<RequireAuth><Dashboard /></RequireAuth>} />
               <Route path="*" element={<Navigate to="/" replace />} />
             </Routes>
