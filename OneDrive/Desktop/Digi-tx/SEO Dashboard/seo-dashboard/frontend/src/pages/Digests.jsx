@@ -1,5 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { FileText, Send, RefreshCw, Eye, Edit3, Trash2, Sparkles } from 'lucide-react';
+import ReactMarkdown from 'react-markdown';
+import remarkGfm from 'remark-gfm';
 import api from '../api';
 import { useAuth, useToast } from '../hooks/useAppContexts';
 import { formatDay, errText } from '../utils/format';
@@ -50,38 +52,10 @@ function DeliveryTag({ name, info }) {
   );
 }
 
-function renderInlineFormatted(text) {
-  const tokens = String(text).split(/(\*\*[^*]+\*\*|https?:\/\/[^\s<>"',;)]+)/g);
-  return tokens.map((part, i) => {
-    if (part.startsWith('**') && part.endsWith('**') && part.length > 4) {
-      return <strong key={i} className="semi-bold">{part.slice(2, -2)}</strong>;
-    }
-    if (/^https?:\/\//.test(part)) {
-      return <a key={i} href={part} target="_blank" rel="noreferrer">{part}</a>;
-    }
-    return <span key={i}>{part}</span>;
-  });
-}
-
 function FormattedEmailPreview({ body }) {
-  const SECTION_RE = /^(Work completed|UAE organic search|Organic search|[A-Z]{2,3} organic search|What changed|Next week|Next month|View dashboard):(.*)$/i;
-  const lines = String(body || '').split(/\r?\n/);
   return (
     <div className="email-preview-box">
-      {lines.map((raw, idx) => {
-        const trimmed = raw.trim();
-        if (!trimmed) return <div key={idx} style={{ height: 8 }} />;
-        const sec = trimmed.match(SECTION_RE);
-        if (sec) {
-          return (
-            <p key={idx} className="email-preview-line">
-              <strong className="semi-bold">{sec[1]}:</strong>{' '}
-              {renderInlineFormatted(sec[2].trim())}
-            </p>
-          );
-        }
-        return <p key={idx} className="email-preview-line">{renderInlineFormatted(trimmed)}</p>;
-      })}
+      <ReactMarkdown remarkPlugins={[remarkGfm]}>{body || ''}</ReactMarkdown>
     </div>
   );
 }
@@ -319,9 +293,7 @@ function DeliveryRow({ row, onSaved }) {
   const [searchCountry, setSearchCountry] = useState(row.searchCountry || 'ARE');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState(null);
-  const [loginUser, setLoginUser] = useState(row.loginUsername || '');
-  const [loginPw, setLoginPw] = useState('');
-  const [confirmRemove, setConfirmRemove] = useState(null);
+  const [confirmRemove, setConfirmRemove] = useState(false);
 
   async function save(body, message) {
     setBusy(true);
@@ -329,7 +301,6 @@ function DeliveryRow({ row, onSaved }) {
     try {
       await api.put(`/api/clients/${row.id}/delivery`, body);
       if ('slackWebhookUrl' in body) setWebhook('');
-      if ('loginPassword' in body) setLoginPw('');
       toast(message || `Saved settings for ${row.name}.`, { type: 'success' });
       await onSaved();
     } catch (err) {
@@ -435,34 +406,6 @@ function DeliveryRow({ row, onSaved }) {
         />
       </div>
 
-      <div className="grid grid-2">
-        <div className="form-group">
-          <label>One-time dashboard username (optional)</label>
-          <input
-            className="field-input"
-            type="text"
-            autoComplete="off"
-            placeholder="Username"
-            value={loginUser}
-            onChange={e => setLoginUser(e.target.value)}
-          />
-        </div>
-        <div className="form-group">
-          <label>One-time dashboard password (optional)</label>
-          <input
-            className="field-input"
-            style={{ WebkitTextSecurity: 'disc' }}
-            type="text"
-            autoComplete="off"
-            data-lpignore="true"
-            data-1p-ignore="true"
-            placeholder={row.hasLoginPassword ? 'Password saved — type to replace' : 'Password (sent once, then deleted)'}
-            value={loginPw}
-            onChange={e => setLoginPw(e.target.value)}
-          />
-        </div>
-      </div>
-
       {error && <div className="alert alert-error">{error}</div>}
 
       <div className="controls-row">
@@ -475,40 +418,27 @@ function DeliveryRow({ row, onSaved }) {
             emailRecipients: emails,
             teamEmails: teamList,
             searchCountry,
-            loginUsername: loginUser,
-            ...(loginPw.trim() ? { loginPassword: loginPw.trim() } : {}),
           })}
         >
           Save settings
         </button>
         {row.hasWebhook && (
-          <button type="button" className="btn btn-secondary btn-sm" disabled={busy} onClick={() => setConfirmRemove('webhook')}>
+          <button type="button" className="btn btn-secondary btn-sm" disabled={busy} onClick={() => setConfirmRemove(true)}>
             Remove webhook
-          </button>
-        )}
-        {row.hasLoginPassword && (
-          <button type="button" className="btn btn-secondary btn-sm" disabled={busy} onClick={() => setConfirmRemove('password')}>
-            Delete saved password
           </button>
         )}
       </div>
 
       <ConfirmDialog
-        open={!!confirmRemove}
-        onClose={() => setConfirmRemove(null)}
+        open={confirmRemove}
+        onClose={() => setConfirmRemove(false)}
         onConfirm={() => {
-          const target = confirmRemove;
-          setConfirmRemove(null);
-          if (target === 'webhook') save({ slackWebhookUrl: '' }, 'Slack webhook removed.');
-          else save({ loginPassword: '' }, 'Saved password deleted.');
+          setConfirmRemove(false);
+          save({ slackWebhookUrl: '' }, 'Slack webhook removed.');
         }}
         tone="danger"
-        title={confirmRemove === 'webhook' ? 'Remove Slack webhook' : 'Delete saved password'}
-        message={
-          confirmRemove === 'webhook'
-            ? `Remove the Slack webhook for ${row.name}?`
-            : `Delete the saved one-time dashboard password for ${row.name}?`
-        }
+        title="Remove Slack webhook"
+        message={`Remove the Slack webhook for ${row.name}?`}
         confirmLabel="Remove"
       />
     </div>
