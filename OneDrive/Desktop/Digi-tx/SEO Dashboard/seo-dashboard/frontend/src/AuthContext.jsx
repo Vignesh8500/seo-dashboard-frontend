@@ -1,8 +1,6 @@
-import { createContext, useContext, useEffect, useState, useCallback } from 'react';
+import { useEffect, useState, useCallback } from 'react';
 import api, { TOKEN_KEY } from './api';
-
-const AuthContext = createContext(null);
-export const useAuth = () => useContext(AuthContext);
+import { AuthContext } from './contexts';
 
 export function AuthProvider({ children }) {
   const [user, setUser] = useState(null);
@@ -20,8 +18,6 @@ export function AuthProvider({ children }) {
     api.get('/api/auth/me')
       .then(res => setUser(res.data))
       .catch(err => {
-        // 401 is handled by the api interceptor (token cleared).
-        // Anything else means the server is unreachable (e.g. waking up).
         if (err.response?.status !== 401) setBootError(true);
       })
       .finally(() => setLoading(false));

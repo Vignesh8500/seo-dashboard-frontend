@@ -1,71 +1,60 @@
-import { useState, useEffect } from 'react';
-import { BrowserRouter, Routes, Route, Navigate, Link, useLocation, useNavigate } from 'react-router-dom';
-import { LogOut, Users as UsersIcon } from 'lucide-react';
-import ThemeToggle from './ThemeToggle';
-import { AuthProvider, useAuth } from './AuthContext';
-import Login from './pages/Login';
-import ClientList from './pages/ClientList';
-import AddClient from './pages/AddClient';
-import Dashboard from './pages/Dashboard';
-import Users from './pages/Users';
-import Digests from './pages/Digests';
+import { lazy, Suspense, useEffect, useState } from 'react';
+import { BrowserRouter, Routes, Route, Navigate, useLocation } from 'react-router-dom';
+import { AuthProvider } from './AuthContext';
+import { ToastProvider } from './components/ui/ToastContext';
+import { useAuth } from './hooks/useAppContexts';
+import AppShell from './components/layout/AppShell';
+import { CardSkeleton, KpiSkeletonGrid } from './components/ui/Skeleton';
 
-function RequireAuth({ children, adminOnly = false }) {
+const Login = lazy(() => import('./pages/Login'));
+const ClientList = lazy(() => import('./pages/ClientList'));
+const AddClient = lazy(() => import('./pages/AddClient'));
+const Dashboard = lazy(() => import('./pages/Dashboard'));
+const Users = lazy(() => import('./pages/Users'));
+const Digests = lazy(() => import('./pages/Digests'));
+
+function PageFallback() {
+  return (
+    <div className="grid" style={{ gap: 16 }}>
+      <KpiSkeletonGrid count={4} />
+      <CardSkeleton height={240} />
+    </div>
+  );
+}
+
+function RequireAuth({ children, adminOnly = false, theme, setTheme }) {
   const { user, loading, bootError, retry } = useAuth();
   const location = useLocation();
 
-  if (loading) return <p className="subtitle">Loading…</p>;
+  if (loading) {
+    return (
+      <div className="page-container" style={{ paddingTop: 48 }}>
+        <PageFallback />
+      </div>
+    );
+  }
 
   if (bootError) {
     return (
-      <div className="card" style={{ maxWidth: 480, margin: '8vh auto 0', textAlign: 'center' }}>
-        <p>Can't reach the server right now.</p>
-        <p className="subtitle">If it's been idle, it can take up to a minute to wake up.</p>
-        <button className="btn" style={{ marginTop: 12 }} onClick={retry}>Try again</button>
+      <div className="login-shell">
+        <div className="panel login-card" style={{ textAlign: 'center' }}>
+          <h3 style={{ margin: '0 0 6px' }}>Cannot reach the server</h3>
+          <p className="subtitle" style={{ marginBottom: 16 }}>
+            If the backend has been idle, it can take up to a minute to wake up.
+          </p>
+          <button type="button" className="btn" onClick={retry}>Try again</button>
+        </div>
       </div>
     );
   }
 
   if (!user) return <Navigate to="/login" replace state={{ from: location.pathname }} />;
   if (adminOnly && user.role !== 'admin') return <Navigate to="/" replace />;
-  return children;
-}
-
-function Topbar({ theme, setTheme }) {
-  const { user, logout } = useAuth();
-  const navigate = useNavigate();
 
   return (
-    <div className="topbar">
-      <Link to="/" className="brand">
-        <span className="dot" />
-        <h1>SEO Command Center</h1>
-      </Link>
-
-      <div className="topbar-actions">
-        {user && (
-          <Link to="/digests" className="btn btn-secondary btn-sm">Digests</Link>
-        )}
-        {user?.role === 'admin' && (
-          <Link to="/users" className="btn btn-secondary btn-sm"><UsersIcon size={14} /> Users</Link>
-        )}
-        {user && (
-          <>
-            <span className="user-chip">
-              {user.username}
-              <span className={`role-badge ${user.role}`}>{user.role}</span>
-            </span>
-            <button
-              className="btn btn-secondary btn-sm"
-              onClick={() => { logout(); navigate('/login'); }}
-            >
-              <LogOut size={14} /> Log out
-            </button>
-          </>
-        )}
-        <ThemeToggle theme={theme} setTheme={setTheme} />
-      </div>
-    </div>
+    <AppShell theme={theme} setTheme={setTheme}>
+      <Suspense fallback={<PageFallback />}>{children}</Suspense>
+    </AppShell>
   );
 }
 
@@ -80,20 +69,24 @@ export default function App() {
   return (
     <BrowserRouter>
       <AuthProvider>
-        <div className="app-shell">
-          <Topbar theme={theme} setTheme={setTheme} />
-          <main>
-            <Routes>
-              <Route path="/login" element={<Login />} />
-              <Route path="/" element={<RequireAuth><ClientList /></RequireAuth>} />
-              <Route path="/add" element={<RequireAuth adminOnly><AddClient /></RequireAuth>} />
-              <Route path="/users" element={<RequireAuth adminOnly><Users /></RequireAuth>} />
-              <Route path="/digests" element={<RequireAuth><Digests /></RequireAuth>} />
-              <Route path="/dashboard/:clientId" element={<RequireAuth><Dashboard /></RequireAuth>} />
-              <Route path="*" element={<Navigate to="/" replace />} />
-            </Routes>
-          </main>
-        </div>
+        <ToastProvider>
+          <Routes>
+            <Route
+              path="/login"
+              element={
+                <Suspense fallback={<PageFallback />}>
+                  <Login theme={theme} setTheme={setTheme} />
+                </Suspense>
+              }
+            />
+            <Route path="/" element={<RequireAuth theme={theme} setTheme={setTheme}><ClientList /></RequireAuth>} />
+            <Route path="/add" element={<RequireAuth adminOnly theme={theme} setTheme={setTheme}><AddClient /></RequireAuth>} />
+            <Route path="/users" element={<RequireAuth adminOnly theme={theme} setTheme={setTheme}><Users /></RequireAuth>} />
+            <Route path="/digests" element={<RequireAuth theme={theme} setTheme={setTheme}><Digests /></RequireAuth>} />
+            <Route path="/dashboard/:clientId" element={<RequireAuth theme={theme} setTheme={setTheme}><Dashboard /></RequireAuth>} />
+            <Route path="*" element={<Navigate to="/" replace />} />
+          </Routes>
+        </ToastProvider>
       </AuthProvider>
     </BrowserRouter>
   );

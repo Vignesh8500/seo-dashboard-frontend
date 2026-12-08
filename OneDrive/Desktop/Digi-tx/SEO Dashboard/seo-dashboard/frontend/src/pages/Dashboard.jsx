@@ -1,45 +1,113 @@
-import { useEffect, useState, useRef } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { useParams, Link } from 'react-router-dom';
-import { ArrowLeft, RefreshCw, Send } from 'lucide-react';
-import { LineChart, Line, XAxis, YAxis, Tooltip, CartesianGrid, ResponsiveContainer } from 'recharts';
-import api from '../api';
+import {
+  ArrowLeft,
+  RefreshCw,
+  Send,
+  Sparkles,
+  BarChart3,
+  Search as SearchIcon,
+  Globe,
+  FileText,
+} from 'lucide-react';
 import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
-import DeviceIcon from '../DeviceIcon';
+import api from '../api';
+import { useToast } from '../hooks/useAppContexts';
+import { addToRecentClients } from '../utils/recentClients';
+import { num, dec, pct, errText, COMPARE_DEFAULTS } from '../utils/format';
 import WorldMap from '../WorldMap';
-import Changes from '../components/Changes';
-
-function parseGA4Date(dateStr) {
-  const year = dateStr.slice(0, 4);
-  const month = dateStr.slice(4, 6);
-  const day = dateStr.slice(6, 8);
-  return new Date(`${year}-${month}-${day}T00:00:00`);
-}
-
-function formatDateLabel(date) {
-  return date.toLocaleDateString('en-US', { month: 'short', day: 'numeric' });
-}
+import Changes, { ComparisonKpis, ComparisonToolbar, WorkDonePanel } from '../components/Changes';
+import TrafficTrendChart from '../components/charts/TrafficTrendChart';
+import AcquisitionBarChart from '../components/charts/AcquisitionBarChart';
+import DeviceDonutChart from '../components/charts/DeviceDonutChart';
+import EventsBarChart from '../components/charts/EventsBarChart';
+import DataTable from '../components/ui/DataTable';
+import Tabs from '../components/ui/Tabs';
+import Badge from '../components/ui/Badge';
+import Modal from '../components/ui/Modal';
+import { CardSkeleton, KpiSkeletonGrid } from '../components/ui/Skeleton';
 
 export default function Dashboard() {
   const { clientId } = useParams();
+  const { toast } = useToast();
   const [state, setState] = useState({ loading: true, error: null, data: null });
   const [refreshing, setRefreshing] = useState(false);
+  const [activeTab, setActiveTab] = useState('overview');
 
-  // Chat state
+  // Shared live comparison state (avoids duplicate requests across tabs)
+  const [compareDraft, setCompareDraft] = useState(COMPARE_DEFAULTS);
+  const [compareApplied, setCompareApplied] = useState(COMPARE_DEFAULTS);
+  const [compareState, setCompareState] = useState({ loading: true, error: null, data: null });
+  const [compareTick, setCompareTick] = useState(0);
+
+  // Detail modal for blog page row inspection
+  const [selectedBlog, setSelectedBlog] = useState(null);
+
+  // Claude Q&A chat
   const [messages, setMessages] = useState([]);
   const [question, setQuestion] = useState('');
   const [asking, setAsking] = useState(false);
   const chatEndRef = useRef(null);
 
-  function load() {
+  function loadSnapshot() {
     setState(prev => ({ ...prev, loading: true }));
     api.get(`/api/dashboard/${clientId}`)
-      .then(res => setState({ loading: false, error: null, data: res.data }))
-      .catch(err => setState({ loading: false, error: err.response?.data?.message || 'Failed to load data', data: null }));
+      .then(res => {
+        setState({ loading: false, error: null, data: res.data });
+        addToRecentClients(clientId, res.data.client);
+      })
+      .catch(err =>
+        setState({
+          loading: false,
+          error: errText(err, 'Failed to load data'),
+          data: null,
+        })
+      );
   }
 
-  useEffect(load, [clientId]);
-  useEffect(() => setMessages([]), [clientId]); // reset chat when switching clients
+  useEffect(loadSnapshot, [clientId]);
+  useEffect(() => {
+    setMessages([]);
+    setCompareDraft(COMPARE_DEFAULTS);
+    setCompareApplied(COMPARE_DEFAULTS);
+  }, [clientId]);
+
+  useEffect(() => {
+    let cancelled = false;
+    setCompareState(s => ({ ...s, loading: true, error: null }));
+
+    const params = {
+      positionDelta: compareApplied.positionDelta,
+      clickPct: compareApplied.clickPct,
+      minClicks: compareApplied.minClicks,
+      minImpressions: compareApplied.minImpressions,
+      blogOnly: compareApplied.blogOnly,
+      ...(compareApplied.country && compareApplied.country !== 'ALL' ? { country: compareApplied.country } : {}),
+    };
+    if (compareApplied.days === 'custom') {
+      params.start = compareApplied.start;
+      params.end = compareApplied.end;
+    } else {
+      params.days = compareApplied.days;
+    }
+
+    api.get(`/api/dashboard/${clientId}/compare`, { params })
+      .then(res => {
+        if (!cancelled) setCompareState({ loading: false, error: null, data: res.data });
+      })
+      .catch(err => {
+        if (!cancelled) {
+          setCompareState({
+            loading: false,
+            error: errText(err, 'Cannot reach the backend for live comparison.'),
+            data: null,
+          });
+        }
+      });
+
+    return () => { cancelled = true; };
+  }, [clientId, compareApplied, compareTick]);
 
   useEffect(() => {
     chatEndRef.current?.scrollIntoView({ behavior: 'smooth' });
@@ -49,9 +117,13 @@ export default function Dashboard() {
     setRefreshing(true);
     try {
       await api.post(`/api/dashboard/${clientId}/refresh`);
-      load();
+      loadSnapshot();
+      setCompareTick(t => t + 1);
+      toast('Snapshot refreshed from GA4, Search Console, Semrush & CMS.', { type: 'success', title: 'Data synced' });
     } catch (err) {
-      setState(prev => ({ ...prev, error: err.response?.data?.message || 'Refresh failed' }));
+      const msg = errText(err, 'Refresh failed');
+      setState(prev => ({ ...prev, error: msg }));
+      toast(msg, { type: 'error', title: 'Refresh failed' });
     } finally {
       setRefreshing(false);
     }
@@ -61,293 +133,541 @@ export default function Dashboard() {
     e.preventDefault();
     const q = question.trim();
     if (!q || asking) return;
-
     setMessages(prev => [...prev, { role: 'user', text: q }]);
     setQuestion('');
     setAsking(true);
-
     try {
       const res = await api.post(`/api/dashboard/${clientId}/ask`, { question: q });
       setMessages(prev => [...prev, { role: 'assistant', text: res.data.answer }]);
     } catch (err) {
-      setMessages(prev => [...prev, { role: 'assistant', text: `Error: ${err.response?.data?.message || 'Request failed'}` }]);
+      setMessages(prev => [...prev, { role: 'assistant', text: `Error: ${errText(err, 'Request failed')}` }]);
     } finally {
       setAsking(false);
     }
   }
 
-  if (state.loading) return <p className="subtitle">Loading dashboard…</p>;
+  const totalCountrySessions = useMemo(
+    () => (state.data?.data?.countries || []).reduce((s, c) => s + (c.sessions || 0), 0) || 1,
+    [state.data]
+  );
+
+  if (state.loading) {
+    return (
+      <div className="grid" style={{ gap: 16 }}>
+        <KpiSkeletonGrid count={4} />
+        <CardSkeleton height={260} />
+      </div>
+    );
+  }
 
   if (state.error) {
     return (
-      <div>
-        <Link to="/" style={{ display: 'inline-flex', alignItems: 'center', gap: 6, color: 'var(--text-dim)', fontSize: 13, marginBottom: 12, textDecoration: 'none' }}>
+      <div className="panel">
+        <Link to="/" className="muted-sm" style={{ display: 'inline-flex', alignItems: 'center', gap: 6, marginBottom: 12, textDecoration: 'none' }}>
           <ArrowLeft size={14} /> All clients
         </Link>
-        <div className="alert alert-error" style={{ marginBottom: 16 }}>{state.error}</div>
-        <button className="btn" onClick={handleRefresh} disabled={refreshing}>
-          {refreshing ? <><span className="spinner" /> Fetching data…</> : <><RefreshCw size={15} /> Run refresh now</>}
+        <div className="alert alert-error">{state.error}</div>
+        <button type="button" className="btn btn-sm" onClick={handleRefresh} disabled={refreshing}>
+          {refreshing ? <><span className="spinner" /> Fetching data…</> : <><RefreshCw size={14} /> Run refresh now</>}
         </button>
       </div>
     );
   }
 
   const { client, cms, data, insights, updatedAt } = state.data;
-  const totalSessions = data.traffic.reduce((s, r) => s + r.sessions, 0);
-  const totalConversions = data.traffic.reduce((s, r) => s + r.conversions, 0);
+  const activeWorkDone = compareState.data?.workDone || data.workDone;
 
-  const chartData = [...data.traffic]
-    .map(row => ({ ...row, parsedDate: parseGA4Date(row.date) }))
-    .sort((a, b) => a.parsedDate - b.parsedDate)
-    .map(row => ({ ...row, label: formatDateLabel(row.parsedDate) }));
+  const queryColumns = [
+    { key: 'query', label: 'Query', sortValue: r => r.keys?.[0] || '', render: r => <span style={{ fontWeight: 500 }}>{r.keys?.[0]}</span> },
+    { key: 'clicks', label: 'Clicks', align: 'right', render: r => num(r.clicks) },
+    { key: 'impressions', label: 'Impr.', align: 'right', render: r => num(r.impressions), hideOnMobile: true },
+    { key: 'ctr', label: 'CTR', align: 'right', render: r => `${dec((r.ctr || 0) * 100)}%`, hideOnMobile: true },
+    { key: 'position', label: 'Avg Pos', align: 'right', render: r => dec(r.position) },
+  ];
 
-  const totalDeviceSessions = data.devices?.reduce((s, d) => s + d.sessions, 0) || 0;
+  const sourceColumns = [
+    { key: 'source', label: 'Source', render: r => <span style={{ fontWeight: 500 }}>{r.source}</span> },
+    { key: 'medium', label: 'Medium', render: r => <Badge tone="neutral">{r.medium}</Badge> },
+    { key: 'sessions', label: 'Sessions', align: 'right', render: r => num(r.sessions) },
+  ];
+
+  const eventColumns = [
+    { key: 'name', label: 'Event Name', render: r => <span className="mono">{r.name}</span> },
+    { key: 'count', label: 'Count', align: 'right', render: r => num(r.count) },
+  ];
+
+  const countryColumns = [
+    { key: 'country', label: 'Country', render: r => <span style={{ fontWeight: 500 }}>{r.country}</span> },
+    { key: 'sessions', label: 'Sessions', align: 'right', render: r => num(r.sessions) },
+    {
+      key: 'share',
+      label: 'Share',
+      align: 'right',
+      sortValue: r => r.sessions,
+      csvValue: r => `${((r.sessions / totalCountrySessions) * 100).toFixed(1)}%`,
+      render: r => `${((r.sessions / totalCountrySessions) * 100).toFixed(1)}%`,
+    },
+  ];
+
+  const blogColumns = [
+    {
+      key: 'path',
+      label: 'Blog Path',
+      render: r => <span className="mono" style={{ fontWeight: 500 }}>{r.path}</span>,
+    },
+    { key: 'sessions', label: 'Sessions', align: 'right', render: r => num(r.sessions) },
+    { key: 'pageViews', label: 'Views', align: 'right', render: r => num(r.pageViews), hideOnMobile: true },
+    {
+      key: 'topSource',
+      label: 'Top Source',
+      sortValue: r => r.topSources?.[0]?.name || '',
+      csvValue: r => r.topSources?.[0]?.name || '',
+      render: r => r.topSources?.[0] ? `${r.topSources[0].name} (${num(r.topSources[0].sessions)})` : '—',
+      hideOnMobile: true,
+    },
+    {
+      key: 'topKeyword',
+      label: 'Top Keyword',
+      sortValue: r => r.topKeywords?.[0]?.query || '',
+      csvValue: r => r.topKeywords?.[0]?.query || '',
+      render: r => r.topKeywords?.[0] ? `${r.topKeywords[0].query} (${num(r.topKeywords[0].clicks)})` : '—',
+    },
+  ];
+
+  const linkedinColumns = [
+    { key: 'name', label: 'Campaign', render: r => <span style={{ fontWeight: 500 }}>{r.name}</span> },
+    { key: 'sessions', label: 'Sessions', align: 'right', render: r => num(r.sessions) },
+    {
+      key: 'sessionsChangePct',
+      label: 'Change',
+      align: 'right',
+      render: r => <Badge tone={r.sessionsChangePct >= 0 ? 'good' : 'bad'}>{pct(r.sessionsChangePct)}</Badge>,
+    },
+    { key: 'engagementRate', label: 'Engaged', align: 'right', render: r => `${r.engagementRate}%`, hideOnMobile: true },
+    { key: 'keyEvents', label: 'Key Events', align: 'right', render: r => num(r.keyEvents) },
+  ];
 
   return (
-    <div>
-      <Link to="/" style={{ display: 'inline-flex', alignItems: 'center', gap: 6, color: 'var(--text-dim)', fontSize: 13, marginBottom: 12, textDecoration: 'none' }}>
-        <ArrowLeft size={14} /> All clients
-      </Link>
-
-      <div className="page-header">
+    <div className="grid" style={{ gap: 16 }}>
+      {/* Header */}
+      <div className="page-header" style={{ marginBottom: 4 }}>
         <div>
-          <h2>{client}</h2>
-          <p className="subtitle">Last updated {new Date(updatedAt).toLocaleString()}</p>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
+            <h2>{client}</h2>
+            {cms?.connected && (
+              <Badge tone="accent">{cms.platform === 'webflow' ? 'Webflow Connected' : 'WordPress Connected'}</Badge>
+            )}
+            {data.semrushStatus === 'ok' && <Badge tone="good">Semrush</Badge>}
+          </div>
+          <p className="subtitle">Last snapshot sync {new Date(updatedAt).toLocaleString()}</p>
         </div>
-        <button className="btn btn-secondary" onClick={handleRefresh} disabled={refreshing}>
-          {refreshing ? <span className="spinner" style={{ borderTopColor: 'var(--text)' }} /> : <RefreshCw size={15} />}
-          Refresh data
+
+        <button type="button" className="btn btn-secondary btn-sm" onClick={handleRefresh} disabled={refreshing}>
+          <RefreshCw size={14} className={refreshing ? 'spinner' : ''} />
+          {refreshing ? 'Syncing…' : 'Refresh data'}
         </button>
       </div>
 
-      <div className="grid grid-2" style={{ marginBottom: 16 }}>
-        <div className="card">
-          <div className="metric-label">Sessions (28 days)</div>
-          <div className="metric-value">{totalSessions.toLocaleString()}</div>
-        </div>
-        <div className="card">
-  <div className="metric-label">Key events (28 days)</div>
-  <div className="metric-value">{totalConversions.toLocaleString()}</div>
-  {totalConversions === 0 && (
-    <p className="form-hint" style={{ marginTop: 6 }}>
-      0 usually means no events are marked as key events in GA4 yet.
-    </p>
-  )}
-</div>
+      {/* Section Navigation */}
+      <div className="controls-row" style={{ justifyContent: 'space-between' }}>
+        <Tabs
+          value={activeTab}
+          onChange={setActiveTab}
+          items={[
+            { value: 'overview', label: 'Overview', icon: BarChart3 },
+            { value: 'search', label: 'Search & Keywords', icon: SearchIcon },
+            { value: 'traffic', label: 'Traffic & Geo', icon: Globe },
+            { value: 'content', label: 'Blog & CMS Work', icon: FileText },
+            { value: 'analyst', label: 'AI Analyst', icon: Sparkles },
+          ]}
+        />
       </div>
 
-      <Changes clientId={clientId} cms={cms} />
+      {/* Global Date Range & Filter Bar */}
+      {activeTab !== 'analyst' && (
+        <ComparisonToolbar
+          draft={compareDraft}
+          setDraft={setCompareDraft}
+          applied={compareApplied}
+          setApplied={setCompareApplied}
+          clientId={clientId}
+          cms={cms}
+          onReloadCms={() => {
+            loadSnapshot();
+            setCompareTick(t => t + 1);
+          }}
+        />
+      )}
 
-      <div className="card" style={{ marginBottom: 16 }}>
-        <div className="metric-label" style={{ marginBottom: 12 }}>Traffic trend — GA4</div>
-        <ResponsiveContainer width="100%" height={260}>
-          <LineChart data={chartData}>
-            <CartesianGrid stroke="var(--border)" strokeDasharray="3 3" />
-            <XAxis dataKey="label" stroke="var(--text-dim)" fontSize={11} />
-            <YAxis stroke="var(--text-dim)" fontSize={11} />
-            <Tooltip contentStyle={{ background: 'var(--surface)', border: '1px solid var(--border)', borderRadius: 8 }} />
-            <Line type="monotone" dataKey="sessions" stroke="var(--accent)" strokeWidth={2} dot={false} />
-          </LineChart>
-        </ResponsiveContainer>
-      </div>
+      {/* TAB: OVERVIEW */}
+      {activeTab === 'overview' && (
+        <div className="grid" style={{ gap: 16 }}>
+          <ComparisonKpis state={compareState} traffic={data.traffic} />
 
-      {/* Readers by location 
-      --------------------Maps-------------------------------------------------------------------------*/}
-        <div className="card" style={{ marginBottom: 16 }}>
-        <div className="metric-label" style={{ marginBottom: 12 }}>Readers by location — GA4</div>
-        {(!data.countries || data.countries.length === 0) ? (
-            <p className="subtitle">No location data yet.</p>
-        ) : (
-            <>
-            <WorldMap countries={data.countries} />
-            <div style={{ marginTop: 16, display: 'flex', flexWrap: 'wrap', gap: '8px 20px' }}>
-                {data.countries.slice(0, 8).map((c, i) => (
-                <div key={i} style={{ fontSize: 12, color: 'var(--text-dim)' }}>
-                    <span style={{ color: 'var(--text)', fontWeight: 600 }}>{c.country}</span> — {c.sessions.toLocaleString()}
+          <div className="grid grid-12">
+            <div className="panel col-span-8">
+              <div className="panel-header">
+                <div>
+                  <h3 className="panel-title">Traffic &amp; Engagement Trend</h3>
+                  <p className="panel-subtitle">Toggle GA4 sessions, active users, and key events</p>
                 </div>
-                ))}
+              </div>
+              <TrafficTrendChart traffic={data.traffic} />
             </div>
-            </>
+
+            <div className="panel col-span-4">
+              <div className="panel-header">
+                <div>
+                  <h3 className="panel-title">Device Distribution</h3>
+                  <p className="panel-subtitle">Sessions by device category (28d)</p>
+                </div>
+              </div>
+              <DeviceDonutChart devices={data.devices} />
+            </div>
+          </div>
+
+          <WorkDonePanel workDone={activeWorkDone} compact />
+
+          <div className="grid grid-2">
+            <div className="panel">
+              <div className="panel-header">
+                <div>
+                  <h3 className="panel-title">Acquisition Channels</h3>
+                  <p className="panel-subtitle">Top traffic drivers (GA4 · 28d)</p>
+                </div>
+              </div>
+              <AcquisitionBarChart channels={data.acquisition?.channels} />
+            </div>
+
+            <div className="panel">
+              <div className="panel-header">
+                <div>
+                  <h3 className="panel-title">Top Search Queries</h3>
+                  <p className="panel-subtitle">Search Console · last 28 days</p>
+                </div>
+                <button type="button" className="btn btn-secondary btn-xs" onClick={() => setActiveTab('search')}>
+                  View all
+                </button>
+              </div>
+              <DataTable
+                columns={queryColumns}
+                rows={data.search || []}
+                searchable={false}
+                pageSize={5}
+                emptyTitle="No query data yet"
+                emptyDescription="Search Console queries will appear after the site accumulates impressions."
+              />
+            </div>
+          </div>
+
+          <div className="panel">
+            <div className="panel-header">
+              <div>
+                <h3 className="panel-title">Claude Executive Summary</h3>
+                <p className="panel-subtitle">AI analysis generated from your latest 28-day snapshot</p>
+              </div>
+              <button type="button" className="btn btn-secondary btn-sm" onClick={() => setActiveTab('analyst')}>
+                <Sparkles size={13} /> Ask follow-up questions
+              </button>
+            </div>
+            <div className="insights-box">
+              <ReactMarkdown remarkPlugins={[remarkGfm]}>{insights}</ReactMarkdown>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* TAB: SEARCH & KEYWORDS */}
+      {activeTab === 'search' && (
+        <div className="grid" style={{ gap: 16 }}>
+          <ComparisonKpis state={compareState} traffic={data.traffic} />
+          <Changes state={compareState} />
+
+          <div className="grid grid-12">
+            <div className="panel col-span-8">
+              <div className="panel-header">
+                <div>
+                  <h3 className="panel-title">Top Search Queries (28 days)</h3>
+                  <p className="panel-subtitle">Searchable &amp; exportable Google Search Console dataset</p>
+                </div>
+              </div>
+              <DataTable
+                columns={queryColumns}
+                rows={data.search || []}
+                defaultSort={{ key: 'clicks', dir: 'desc' }}
+                csvFilename={`${client.toLowerCase().replace(/\s+/g, '-')}-top-queries.csv`}
+                searchPlaceholder="Search queries…"
+                pageSize={10}
+              />
+            </div>
+
+            <div className="grid col-span-4" style={{ gap: 16, alignContent: 'start' }}>
+              <div className="panel">
+                <div className="panel-header">
+                  <h3 className="panel-title">Sitemap Status (GSC)</h3>
+                </div>
+                {!data.indexing ? (
+                  <p className="muted-sm">No sitemap submitted.</p>
+                ) : (
+                  <div className="grid" style={{ gap: 8 }}>
+                    <div className="why-box" style={{ display: 'flex', justifyContent: 'space-between' }}>
+                      <span className="muted-sm">URLs submitted</span>
+                      <strong className="tabular">{num(data.indexing.submitted)}</strong>
+                    </div>
+                    <div className="why-box" style={{ display: 'flex', justifyContent: 'space-between' }}>
+                      <span className="muted-sm">Sitemaps found</span>
+                      <strong className="tabular">{num(data.indexing.sitemapCount)}</strong>
+                    </div>
+                    {data.indexing.lastSubmitted && (
+                      <div className="why-box" style={{ display: 'flex', justifyContent: 'space-between' }}>
+                        <span className="muted-sm">Last submitted</span>
+                        <span className="muted-sm">{new Date(data.indexing.lastSubmitted).toLocaleDateString()}</span>
+                      </div>
+                    )}
+                  </div>
+                )}
+              </div>
+
+              <div className="panel">
+                <div className="panel-header">
+                  <h3 className="panel-title">Semrush Domain Overview</h3>
+                </div>
+                {data.semrushStatus === 'not_added' && <p className="muted-sm">Not configured for this client.</p>}
+                {data.semrushStatus === 'error' && <div className="alert alert-error" style={{ margin: 0 }}>Could not fetch Semrush data.</div>}
+                {data.semrushStatus === 'ok' && data.domain?.[0] && (
+                  <div className="grid" style={{ gap: 8 }}>
+                    {Object.entries(data.domain[0]).map(([k, v]) => (
+                      <div key={k} className="why-box" style={{ display: 'flex', justifyContent: 'space-between' }}>
+                        <span className="muted-sm">{k}</span>
+                        <strong className="tabular">{v}</strong>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* TAB: TRAFFIC & GEO */}
+      {activeTab === 'traffic' && (
+        <div className="grid" style={{ gap: 16 }}>
+          <div className="panel">
+            <div className="panel-header">
+              <div>
+                <h3 className="panel-title">Daily Traffic, Users &amp; Conversions</h3>
+                <p className="panel-subtitle">28-day GA4 time series</p>
+              </div>
+            </div>
+            <TrafficTrendChart traffic={data.traffic} height={300} />
+          </div>
+
+          <div className="grid grid-12">
+            <div className="panel col-span-7">
+              <div className="panel-header">
+                <div>
+                  <h3 className="panel-title">Readers by Country</h3>
+                  <p className="panel-subtitle">Hover over bubbles or zoom to inspect regional traffic</p>
+                </div>
+              </div>
+              {(!data.countries || data.countries.length === 0) ? (
+                <p className="muted-sm">No location data yet.</p>
+              ) : (
+                <WorldMap countries={data.countries} />
+              )}
+            </div>
+
+            <div className="panel col-span-5">
+              <div className="panel-header">
+                <div>
+                  <h3 className="panel-title">Country Breakdown</h3>
+                  <p className="panel-subtitle">Top regions by GA4 sessions</p>
+                </div>
+              </div>
+              <DataTable
+                columns={countryColumns}
+                rows={data.countries || []}
+                defaultSort={{ key: 'sessions', dir: 'desc' }}
+                csvFilename={`${client.toLowerCase().replace(/\s+/g, '-')}-countries.csv`}
+                searchPlaceholder="Filter countries…"
+                pageSize={7}
+              />
+            </div>
+          </div>
+
+          <div className="grid grid-2">
+            <div className="panel">
+              <div className="panel-header">
+                <div>
+                  <h3 className="panel-title">Source / Medium</h3>
+                  <p className="panel-subtitle">Detailed acquisition breakdown</p>
+                </div>
+              </div>
+              <DataTable
+                columns={sourceColumns}
+                rows={data.acquisition?.sources || []}
+                defaultSort={{ key: 'sessions', dir: 'desc' }}
+                searchPlaceholder="Filter sources…"
+                pageSize={8}
+              />
+            </div>
+
+            <div className="panel">
+              <div className="panel-header">
+                <div>
+                  <h3 className="panel-title">Top Events (GA4)</h3>
+                  <p className="panel-subtitle">Event volume across last 28 days</p>
+                </div>
+              </div>
+              <EventsBarChart events={data.events} />
+              <div style={{ marginTop: 14 }}>
+                <DataTable
+                  columns={eventColumns}
+                  rows={data.events || []}
+                  defaultSort={{ key: 'count', dir: 'desc' }}
+                  searchPlaceholder="Filter events…"
+                  pageSize={6}
+                />
+              </div>
+            </div>
+          </div>
+
+          {compareState.data?.linkedin && (
+            <div className="panel">
+              <div className="panel-header">
+                <div>
+                  <h3 className="panel-title">LinkedIn Campaigns (Live Window)</h3>
+                  <p className="panel-subtitle">
+                    {num(compareState.data.linkedin.total.sessions)} total sessions · {num(compareState.data.linkedin.total.users)} users · {num(compareState.data.linkedin.total.keyEvents)} key events
+                  </p>
+                </div>
+              </div>
+              <DataTable
+                columns={linkedinColumns}
+                rows={compareState.data.linkedin.campaigns || []}
+                searchPlaceholder="Filter campaigns…"
+                pageSize={6}
+                emptyTitle="No named LinkedIn campaigns"
+                emptyDescription="LinkedIn visits without UTM campaign tags are counted in total sessions."
+              />
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* TAB: BLOG & CMS WORK */}
+      {activeTab === 'content' && (
+        <div className="grid" style={{ gap: 16 }}>
+          <WorkDonePanel workDone={activeWorkDone} />
+
+          <div className="panel">
+            <div className="panel-header">
+              <div>
+                <h3 className="panel-title">Blog Pages Performance (28 days)</h3>
+                <p className="panel-subtitle">Click any blog path to inspect top sources, devices, and ranking keywords</p>
+              </div>
+            </div>
+            <DataTable
+              columns={blogColumns}
+              rows={data.blogPages || []}
+              rowKey={r => r.path}
+              defaultSort={{ key: 'sessions', dir: 'desc' }}
+              csvFilename={`${client.toLowerCase().replace(/\s+/g, '-')}-blog-pages.csv`}
+              searchPlaceholder="Filter blog paths…"
+              pageSize={10}
+              onRowClick={setSelectedBlog}
+              emptyTitle="No /blog page data"
+              emptyDescription="Pages starting with /blog will appear here once GA4 records traffic."
+            />
+          </div>
+        </div>
+      )}
+
+      {/* TAB: AI ANALYST */}
+      {activeTab === 'analyst' && (
+        <div className="panel claude-card">
+          <div className="panel-header">
+            <div>
+              <h3 className="panel-title">Claude SEO Analyst</h3>
+              <p className="panel-subtitle">Grounded strictly in this client&apos;s latest 28-day GA4, GSC &amp; Semrush snapshot</p>
+            </div>
+          </div>
+
+          <div className="claude-scroll-area scroll-area">
+            <div className="insights-box">
+              <ReactMarkdown remarkPlugins={[remarkGfm]}>{insights}</ReactMarkdown>
+            </div>
+
+            {messages.length > 0 && <div className="chat-divider">Follow-up Questions</div>}
+
+            {messages.map((m, i) => (
+              <div key={i} className={`chat-bubble chat-${m.role}`}>
+                {m.role === 'assistant' ? <ReactMarkdown remarkPlugins={[remarkGfm]}>{m.text}</ReactMarkdown> : m.text}
+              </div>
+            ))}
+            {asking && (
+              <div className="chat-bubble chat-assistant">
+                <span className="spinner" />
+              </div>
+            )}
+            <div ref={chatEndRef} />
+          </div>
+
+          <form className="chat-input-row" onSubmit={handleAsk}>
+            <input
+              value={question}
+              onChange={e => setQuestion(e.target.value)}
+              placeholder="Ask about this client's data — e.g. 'Which blog posts get the most organic clicks?'"
+              disabled={asking}
+            />
+            <button className="btn btn-sm" type="submit" disabled={asking || !question.trim()}>
+              <Send size={14} /> Ask
+            </button>
+          </form>
+        </div>
+      )}
+
+      {/* Blog Page Detail Modal */}
+      <Modal
+        open={!!selectedBlog}
+        onClose={() => setSelectedBlog(null)}
+        title={selectedBlog?.path || 'Blog Page'}
+        subtitle={selectedBlog ? `${num(selectedBlog.sessions)} sessions · ${num(selectedBlog.pageViews)} views (28d)` : ''}
+        size="md"
+      >
+        {selectedBlog && (
+          <div className="grid grid-3">
+            <div className="why-box">
+              <div className="eyebrow" style={{ marginBottom: 8 }}>Top Sources</div>
+              {selectedBlog.topSources?.length ? selectedBlog.topSources.map((s, i) => (
+                <div key={i} style={{ display: 'flex', justifyContent: 'space-between', padding: '4px 0', fontSize: 12.5 }}>
+                  <span>{s.name}</span>
+                  <strong className="tabular">{num(s.sessions)}</strong>
+                </div>
+              )) : <span className="muted-sm">No data</span>}
+            </div>
+            <div className="why-box">
+              <div className="eyebrow" style={{ marginBottom: 8 }}>Devices</div>
+              {selectedBlog.topDevices?.length ? selectedBlog.topDevices.map((d, i) => (
+                <div key={i} style={{ display: 'flex', justifyContent: 'space-between', padding: '4px 0', fontSize: 12.5 }}>
+                  <span style={{ textTransform: 'capitalize' }}>{d.name}</span>
+                  <strong className="tabular">{num(d.sessions)}</strong>
+                </div>
+              )) : <span className="muted-sm">No data</span>}
+            </div>
+            <div className="why-box">
+              <div className="eyebrow" style={{ marginBottom: 8 }}>Top Keywords (GSC)</div>
+              {selectedBlog.topKeywords?.length ? selectedBlog.topKeywords.map((k, i) => (
+                <div key={i} style={{ display: 'flex', justifyContent: 'space-between', gap: 8, padding: '4px 0', fontSize: 12.5 }}>
+                  <span style={{ wordBreak: 'break-word' }}>{k.query}</span>
+                  <strong className="tabular">{num(k.clicks)}</strong>
+                </div>
+              )) : <span className="muted-sm">No keyword clicks</span>}
+            </div>
+          </div>
         )}
-        </div>
-
-      {/* NEW: Acquisition + Devices */}
-      <div className="grid grid-2" style={{ marginBottom: 16 }}>
-        <div className="card">
-          <div className="metric-label" style={{ marginBottom: 8 }}>Traffic sources — GA4</div>
-          {(!data.acquisition?.channels || data.acquisition.channels.length === 0) && (
-            <p className="subtitle">No acquisition data yet.</p>
-          )}
-          {data.acquisition?.channels.map((c, i) => (
-            <div className="query-row" key={i}>
-              <span>{c.channel}</span>
-              <span style={{ color: 'var(--text-dim)' }}>{c.sessions.toLocaleString()} sessions</span>
-            </div>
-          ))}
-          {data.acquisition?.sources?.length > 0 && (
-            <>
-              <div className="metric-label" style={{ marginTop: 16, marginBottom: 8 }}>By source / medium</div>
-              {data.acquisition.sources.map((s, i) => (
-                <div className="query-row" key={i}>
-                  <span>{s.source} <span style={{ color: 'var(--text-dim)' }}>/ {s.medium}</span></span>
-                  <span style={{ color: 'var(--text-dim)' }}>{s.sessions.toLocaleString()}</span>
-                </div>
-              ))}
-            </>
-          )}
-        </div>
-
-        <div className="card">
-          <div className="metric-label" style={{ marginBottom: 14 }}>Devices — GA4</div>
-          {(!data.devices || data.devices.length === 0) && <p className="subtitle">No device data yet.</p>}
-          <div className="device-grid">
-            {data.devices?.map((d, i) => {
-              const pct = totalDeviceSessions ? Math.round((d.sessions / totalDeviceSessions) * 100) : 0;
-              return (
-                <div className="device-item" key={i}>
-                  <DeviceIcon device={d.device} size={26} />
-                  <div className="device-name">{d.device}</div>
-                  <div className="device-pct">{pct}%</div>
-                  <div className="device-count">{d.sessions.toLocaleString()} sessions</div>
-                </div>
-              );
-            })}
-          </div>
-        </div>
-      </div>
-
-      <div className="grid grid-2" style={{ marginBottom: 16 }}>
-        <div className="card">
-          <div className="metric-label" style={{ marginBottom: 8 }}>Top events — GA4</div>
-          {(!data.events || data.events.length === 0) && <p className="subtitle">No event data yet.</p>}
-          <div className="events-scroll scroll-area">
-                {data.events?.map((e, i) => (
-                    <div className="query-row" key={i}>
-                    <span>{e.name}</span>
-                    <span style={{ color: 'var(--text-dim)' }}>{e.count.toLocaleString()}</span>
-                    </div>
-                ))}
-            </div>
-        </div>
-
-        <div className="card">
-          <div className="metric-label" style={{ marginBottom: 8 }}>Sitemap status — GSC</div>
-          {!data.indexing && <p className="subtitle">No sitemap submitted.</p>}
-          {data.indexing && (
-            <>
-              <div className="query-row"><span>URLs in sitemap</span><span>{data.indexing.submitted.toLocaleString()}</span></div>
-              <div className="query-row"><span>Sitemaps found</span><span>{data.indexing.sitemapCount}</span></div>
-              <p className="form-hint" style={{ marginTop: 10 }}>
-                Exact indexed/not-indexed counts aren't available via the Search Console API — check the Pages report in GSC directly for that breakdown.
-              </p>
-            </>
-          )}
-        </div>
-      </div>
-
-      <div className="grid grid-2" style={{ marginBottom: 16 }}>
-        <div className="card">
-          <div className="metric-label" style={{ marginBottom: 8 }}>Top queries — Search Console</div>
-          {data.search.length === 0 && <p className="subtitle">No query data for this period yet.</p>}
-          {data.search.map((row, i) => (
-            <div className="query-row" key={i}>
-              <span>{row.keys?.[0]}</span>
-              <span style={{ color: 'var(--text-dim)' }}>{row.clicks} clicks · pos {row.position?.toFixed(1)}</span>
-            </div>
-          ))}
-        </div>
-
-        <div className="card">
-          <div className="metric-label" style={{ marginBottom: 8 }}>Domain overview — Semrush</div>
-          {data.semrushStatus === 'not_added' && <p className="subtitle">Not added</p>}
-          {data.semrushStatus === 'error' && <p className="subtitle" style={{ color: 'var(--error)' }}>Could not fetch Semrush data</p>}
-          {data.semrushStatus === 'ok' && data.domain && Object.entries(data.domain[0] || {}).map(([k, v]) => (
-            <div className="query-row" key={k}>
-              <span>{k}</span>
-              <span style={{ color: 'var(--text-dim)' }}>{v}</span>
-            </div>
-          ))}
-        </div>
-      </div>
-
-      {/*------------------------------------------------------------------ Blog pages performance ---------------------------------------------------*/}
-       {/*------------------------------------------------------------------ Blog pages performance ---------------------------------------------------*/}
-        <div className="card" style={{ marginBottom: 16 }}>
-          <div className="metric-label" style={{ marginBottom: 2 }}>Blog pages — performance</div>
-          <p className="subtitle" style={{ marginBottom: 12 }}>Last 28 days</p>
-          {(!data.blogPages || data.blogPages.length === 0) ? (
-            <p className="subtitle">No blog page data yet.</p>
-          ) : (
-            <div className="scroll-area" style={{ maxHeight: 480, overflowY: 'auto', paddingRight: 14 }}>
-              {data.blogPages.map((page, i) => (
-                <div key={i} className="page-item">
-                  <div className="page-item-header">
-                    <span className="page-path">{page.path}</span>
-                    <span className="page-sessions">{page.sessions.toLocaleString()} sessions</span>
-                  </div>
-
-                  <div className="page-item-grid">
-                    <div>
-                      <div className="page-item-label">Sources</div>
-                      {page.topSources.length === 0 && <span className="page-item-empty">—</span>}
-                      {page.topSources.map((s, j) => (
-                        <div key={j} className="page-item-row"><span>{s.name}</span><span>{s.sessions}</span></div>
-                      ))}
-                    </div>
-                    <div>
-                      <div className="page-item-label">Devices</div>
-                      {page.topDevices.length === 0 && <span className="page-item-empty">—</span>}
-                      {page.topDevices.map((d, j) => (
-                        <div key={j} className="page-item-row"><span>{d.name}</span><span>{d.sessions}</span></div>
-                      ))}
-                    </div>
-                    <div>
-                      <div className="page-item-label">Top keywords</div>
-                      {page.topKeywords.length === 0 && <span className="page-item-empty">—</span>}
-                      {page.topKeywords.map((k, j) => (
-                        <div key={j} className="page-item-row"><span>{k.query}</span><span>{k.clicks}</span></div>
-                      ))}
-                    </div>
-                  </div>
-                </div>
-              ))}
-            </div>
-          )}
-        </div>
-
-      {/* Claude analysis + mini-chat */}
-      <div className="card claude-card">
-        <div className="metric-label" style={{ marginBottom: 10 }}>Claude analysis</div>
-        <div className="claude-scroll-area scroll-area">
-          <div className="insights-box">
-            <ReactMarkdown remarkPlugins={[remarkGfm]}>{insights}</ReactMarkdown>
-          </div>
-
-          {messages.length > 0 && <div className="chat-divider">Follow-up questions</div>}
-
-          {messages.map((m, i) => (
-            <div key={i} className={`chat-bubble chat-${m.role}`}>
-              {m.role === 'assistant'
-                ? <ReactMarkdown remarkPlugins={[remarkGfm]}>{m.text}</ReactMarkdown>
-                : m.text}
-            </div>
-          ))}
-          {asking && <div className="chat-bubble chat-assistant"><span className="spinner" style={{ borderTopColor: 'var(--text)' }} /></div>}
-          <div ref={chatEndRef} />
-        </div>
-
-        <form className="chat-input-row" onSubmit={handleAsk}>
-          <input
-            value={question}
-            onChange={e => setQuestion(e.target.value)}
-            placeholder="Ask about this client's data — e.g. 'Why did conversions drop?'"
-            disabled={asking}
-          />
-          <button className="btn" type="submit" disabled={asking || !question.trim()}>
-            <Send size={15} />
-          </button>
-        </form>
-      </div>
+      </Modal>
     </div>
   );
 }

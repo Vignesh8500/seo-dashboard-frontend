@@ -1,9 +1,9 @@
 import { useState } from 'react';
 import { Navigate, useLocation } from 'react-router-dom';
-import { Eye, EyeOff } from 'lucide-react';
-import { useAuth } from '../AuthContext';
+import { Eye, EyeOff, Sun, Moon } from 'lucide-react';
+import { useAuth } from '../hooks/useAppContexts';
 
-export default function Login() {
+export default function Login({ theme, setTheme }) {
   const { user, login } = useAuth();
   const location = useLocation();
   const [username, setUsername] = useState('');
@@ -14,7 +14,6 @@ export default function Login() {
 
   const redirectTo = location.state?.from || '/';
 
-  // Already signed in (or just signed in): leave the login page
   if (user) return <Navigate to={redirectTo} replace />;
 
   async function handleSubmit(e) {
@@ -30,48 +29,70 @@ export default function Login() {
   }
 
   return (
-    <div className="login-wrap">
-      <div className="page-header" style={{ marginBottom: 16 }}>
-        <div>
-          <h2>Sign in</h2>
-          <p className="subtitle">Use the credentials provided by your admin</p>
-        </div>
+    <div className="login-shell">
+      <div style={{ position: 'fixed', top: 16, right: 16 }}>
+        <button
+          type="button"
+          className="icon-btn icon-btn-bordered"
+          onClick={() => setTheme?.(theme === 'dark' ? 'light' : 'dark')}
+          title="Toggle color theme"
+          aria-label="Toggle color theme"
+        >
+          {theme === 'dark' ? <Sun size={15} /> : <Moon size={15} />}
+        </button>
       </div>
 
-      <form className="card" onSubmit={handleSubmit}>
-        {error && <div className="alert alert-error">{error}</div>}
-
-        <div className="form-group">
-          <label>Username</label>
-          <input
-            required
-            autoFocus
-            autoComplete="username"
-            value={username}
-            onChange={e => setUsername(e.target.value)}
-          />
-        </div>
-
-        <div className="form-group">
-          <label>Password</label>
-          <div className="input-with-toggle">
-            <input
-              required
-              type={show ? 'text' : 'password'}
-              autoComplete="current-password"
-              value={password}
-              onChange={e => setPassword(e.target.value)}
-            />
-            <button type="button" className="input-toggle" onClick={() => setShow(s => !s)} title={show ? 'Hide password' : 'Show password'}>
-              {show ? <EyeOff size={16} /> : <Eye size={16} />}
-            </button>
+      <div className="login-card">
+        <div style={{ display: 'flex', alignItems: 'center', gap: 10, marginBottom: 20 }}>
+          <span className="brand-mark">S</span>
+          <div>
+            <h2 style={{ margin: 0, fontSize: 18, fontWeight: 600 }}>SEO Command Center</h2>
+            <p className="subtitle" style={{ margin: 0 }}>Sign in with your team credentials</p>
           </div>
         </div>
 
-        <button className="btn" disabled={loading} style={{ width: '100%', justifyContent: 'center' }}>
-          {loading ? <><span className="spinner" /> Signing in…</> : 'Sign in'}
-        </button>
-      </form>
+        <form className="panel" onSubmit={handleSubmit}>
+          {error && <div className="alert alert-error">{error}</div>}
+
+          <div className="form-group">
+            <label>Username</label>
+            <input
+              required
+              autoFocus
+              autoComplete="username"
+              value={username}
+              onChange={e => setUsername(e.target.value)}
+              placeholder="Enter username"
+            />
+          </div>
+
+          <div className="form-group">
+            <label>Password</label>
+            <div className="input-with-toggle">
+              <input
+                required
+                type={show ? 'text' : 'password'}
+                autoComplete="current-password"
+                value={password}
+                onChange={e => setPassword(e.target.value)}
+                placeholder="Enter password"
+              />
+              <button
+                type="button"
+                className="input-toggle"
+                onClick={() => setShow(s => !s)}
+                title={show ? 'Hide password' : 'Show password'}
+              >
+                {show ? <EyeOff size={16} /> : <Eye size={16} />}
+              </button>
+            </div>
+          </div>
+
+          <button className="btn" disabled={loading} style={{ width: '100%' }}>
+            {loading ? <><span className="spinner" /> Signing in…</> : 'Sign in'}
+          </button>
+        </form>
+      </div>
     </div>
   );
 }
