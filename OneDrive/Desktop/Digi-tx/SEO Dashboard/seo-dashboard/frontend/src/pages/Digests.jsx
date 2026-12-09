@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { FileText, Send, RefreshCw, Eye, Edit3, Trash2, Sparkles } from 'lucide-react';
+import { FileText, Send, RefreshCw, Eye, Edit3, Trash2, Sparkles, Clock, CheckCircle2, AlertCircle, X } from 'lucide-react';
 import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import api from '../api';
@@ -56,6 +56,77 @@ function FormattedEmailPreview({ body }) {
   return (
     <div className="email-preview-box">
       <ReactMarkdown remarkPlugins={[remarkGfm]}>{body || ''}</ReactMarkdown>
+    </div>
+  );
+}
+
+function fmtSeconds(ms) {
+  if (ms == null || ms < 0) return '0.0s';
+  return `${(ms / 1000).toFixed(1)}s`;
+}
+
+function GenerationTimeline({ status, liveNow, onDismiss }) {
+  if (!status || !status.steps?.length) return null;
+
+  const elapsedMs = status.running && status.startedAt
+    ? Math.max(0, liveNow - status.startedAt)
+    : status.durationMs;
+
+  return (
+    <div className="panel timeline-card" style={{ marginBottom: 16 }}>
+      <div className="panel-header" style={{ marginBottom: 12 }}>
+        <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
+          <strong style={{ fontSize: 14 }}>
+            Draft Generation Timeline
+            {status.clientName ? ` · ${status.clientName}` : ''}
+            {status.reportType ? ` (${status.reportType})` : ''}
+          </strong>
+          <Badge tone={status.error ? 'bad' : status.running ? 'accent' : 'good'}>
+            {status.error ? 'Failed' : status.running ? 'In progress…' : 'Completed'}
+          </Badge>
+        </div>
+
+        <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+          <span className="muted-sm tabular" style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}>
+            <Clock size={13} />
+            {status.running ? `Elapsed: ${fmtSeconds(elapsedMs)}` : `Total time: ${fmtSeconds(elapsedMs)}`}
+          </span>
+          {!status.running && (
+            <button type="button" className="icon-btn" onClick={onDismiss} aria-label="Dismiss timeline">
+              <X size={14} />
+            </button>
+          )}
+        </div>
+      </div>
+
+      {status.error && <div className="alert alert-error" style={{ marginBottom: 12 }}>{status.error}</div>}
+
+      <div className="timeline-steps">
+        {status.steps.map((step, idx) => {
+          const stepMs = step.status === 'active' && step.startedAt
+            ? Math.max(0, liveNow - step.startedAt)
+            : step.durationMs;
+          return (
+            <div key={step.key} className={`timeline-step timeline-${step.status}`}>
+              <div className="timeline-marker">
+                {step.status === 'done' && <CheckCircle2 size={16} />}
+                {step.status === 'active' && <span className="spinner" />}
+                {step.status === 'error' && <AlertCircle size={16} />}
+                {step.status === 'pending' && <span className="timeline-dot">{idx + 1}</span>}
+              </div>
+              <div className="timeline-content">
+                <div className="timeline-label">{step.label}</div>
+                <div className="muted-sm tabular">
+                  {step.status === 'pending' && 'Waiting…'}
+                  {step.status === 'active' && `Running (${fmtSeconds(stepMs)})`}
+                  {step.status === 'done' && `Done in ${fmtSeconds(stepMs)}`}
+                  {step.status === 'error' && `Failed after ${fmtSeconds(stepMs)}`}
+                </div>
+              </div>
+            </div>
+          );
+        })}
+      </div>
     </div>
   );
 }
@@ -160,6 +231,11 @@ function DigestCard({ digest, isAdmin, testing, testEmail, testSlack, onChanged 
           </Badge>
           {digest.range?.start && (
             <span className="muted-sm">{formatDay(digest.range.start)} – {formatDay(digest.range.end)}</span>
+          )}
+          {digest.generationMs != null && (
+            <span className="muted-sm tabular" style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}>
+              <Clock size={11} /> {fmtSeconds(digest.generationMs)}
+            </span>
           )}
         </div>
         <Badge tone={STATUS_TONE[digest.status] || 'neutral'}>
@@ -493,7 +569,10 @@ export default function Digests() {
   const [genClient, setGenClient] = useState('');
   const [genType, setGenType] = useState('weekly');
   const [confirmGen, setConfirmGen] = useState(false);
+  const [genStatus, setGenStatus] = useState(null);
+  const [liveNow, setLiveNow] = useState(Date.now());
   const pollRef = useRef(null);
+  const wasRunningRef = useRef(false);
 
   const setTesting = v => { setTestingState(v); store.set('digest-testing', v ? '1' : '0'); };
   const setTestEmail = v => { setTestEmailState(v); store.set('digest-test-email', v); };
@@ -511,17 +590,51 @@ export default function Digests() {
     }
   }, [isAdmin]);
 
-  useEffect(() => { load(); return () => clearInterval(pollRef.current); }, [load]);
+  const fetchStatus = useCallback(async () => {
+    if (!isAdmin) return;
+    try {
+      const res = await api.get('/api/digests/status');
+      const s = res.data;
+      setGenStatus(s);
+      if (wasRunningRef.current && !s.running) {
+        clearInterval(pollRef.current);
+        await load();
+        if (s.error) {
+          toast(s.error, { type: 'error', title: 'Draft generation failed' });
+        } else {
+          toast(`Draft ready in ${fmtSeconds(s.durationMs)}.`, { type: 'success', title: 'Draft generated' });
+        }
+      }
+      wasRunningRef.current = !!s.running;
+      if (!s.running) clearInterval(pollRef.current);
+    } catch {
+      /* ignore transient status poll error */
+    }
+  }, [isAdmin, load, toast]);
+
+  useEffect(() => {
+    load();
+    fetchStatus();
+    return () => clearInterval(pollRef.current);
+  }, [load, fetchStatus]);
+
+  useEffect(() => {
+    if (!genStatus?.running) return;
+    const t = setInterval(() => setLiveNow(Date.now()), 250);
+    return () => clearInterval(t);
+  }, [genStatus?.running]);
+
   useEffect(() => {
     if (clientList.length && (!genClient || !clientList.some(c => String(c.id) === String(genClient)))) {
       setGenClient(String(clientList[0].id));
     }
   }, [clientList, genClient]);
 
-  function pollForDrafts() {
+  function startStatusPolling() {
     clearInterval(pollRef.current);
-    let n = 0;
-    pollRef.current = setInterval(() => { load(); if (++n >= 12) clearInterval(pollRef.current); }, 6000);
+    wasRunningRef.current = true;
+    fetchStatus();
+    pollRef.current = setInterval(fetchStatus, 1200);
   }
 
   async function generate({ clientId, reportType = 'weekly', force, singleClient = false }) {
@@ -536,13 +649,8 @@ export default function Digests() {
         force,
         singleClient,
       });
-      toast(
-        singleClient
-          ? `Generating ${reportType} draft for selected client…`
-          : `Generating ${reportType} drafts…`,
-        { type: 'info', title: 'Generating draft' }
-      );
-      pollForDrafts();
+      setLiveNow(Date.now());
+      startStatusPolling();
     } catch (err) {
       toast(errText(err), { type: 'error', title: 'Generation failed' });
     }
@@ -625,15 +733,21 @@ export default function Digests() {
                   <button
                     type="button"
                     className="btn btn-sm"
-                    disabled={!genClient}
+                    disabled={!genClient || genStatus?.running}
                     onClick={() => setConfirmGen(true)}
                   >
-                    <Sparkles size={13} /> Generate fresh draft now
+                    <Sparkles size={13} /> {genStatus?.running ? 'Generating…' : 'Generate fresh draft now'}
                   </button>
                 </div>
               </div>
             )}
           </div>
+
+          <GenerationTimeline
+            status={genStatus}
+            liveNow={liveNow}
+            onDismiss={() => setGenStatus(null)}
+          />
 
           <div className="dt-toolbar" style={{ marginBottom: 16 }}>
             <Tabs
