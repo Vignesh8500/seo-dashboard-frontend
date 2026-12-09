@@ -596,6 +596,7 @@ code, .mono { font-family: var(--font-mono); font-size: 0.92em; }
   width: 15px; height: 15px; border: 2px solid rgba(255, 255, 255, 0.3);
   border-top-color: currentColor; border-radius: 50%; animation: spin 0.6s linear infinite;
 }
+.spin-icon { animation: spin 0.7s linear infinite; }
 @keyframes spin { to { transform: rotate(360deg); } }
 
 /* ---------- Alerts & Empty ---------- */

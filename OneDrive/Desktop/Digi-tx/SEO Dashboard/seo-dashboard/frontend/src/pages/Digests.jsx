@@ -373,9 +373,7 @@ function DeliveryRow({ row, onSaved }) {
           onChange={v => save({ autoSendToClient: v }, `Automatic send to client ${v ? 'ON' : 'OFF'} for ${row.name}.`)}
         />
         <p className="form-hint" style={{ marginTop: 6, marginBottom: 0 }}>
-          {row.autoSendToClient
-            ? 'ON: on the 1st of every month, both the team and client automatically receive the Monthly report. Weekly reports still go to the team every Monday.'
-            : 'OFF: only the team receives automatic Weekly and Monthly emails; saved drafts can be reviewed, edited, and sent by any team member.'}
+          Drafts are always saved without sending emails automatically. Only an admin clicking <strong>Send to Team</strong> or <strong>Send to Client</strong> (Monthly only) triggers email delivery.
         </p>
       </div>
 
@@ -397,7 +395,7 @@ function DeliveryRow({ row, onSaved }) {
 
       <div className="grid grid-2">
         <div className="form-group">
-          <label>Team emails (automatic Weekly &amp; Monthly)</label>
+          <label>Team emails (used by Send to Team)</label>
           <input
             className="field-input"
             type="text"
@@ -409,7 +407,7 @@ function DeliveryRow({ row, onSaved }) {
         </div>
 
         <div className="form-group">
-          <label>Client emails (Monthly auto-send or manual approval)</label>
+          <label>Client emails (used by Send to Client on Monthly reports)</label>
           <input
             className="field-input"
             type="text"
@@ -482,6 +480,8 @@ export default function Digests() {
 
   const [tab, setTab] = useState('drafts');
   const [statusFilter, setStatusFilter] = useState('all');
+  const [clientFilter, setClientFilter] = useState('all');
+  const [typeFilter, setTypeFilter] = useState('all');
   const [digests, setDigests] = useState(null);
   const [delivery, setDelivery] = useState(null);
   const [clientList, setClientList] = useState([]);
@@ -513,7 +513,9 @@ export default function Digests() {
 
   useEffect(() => { load(); return () => clearInterval(pollRef.current); }, [load]);
   useEffect(() => {
-    if (!genClient && clientList.length) setGenClient(clientList[0].id);
+    if (clientList.length && (!genClient || !clientList.some(c => String(c.id) === String(genClient)))) {
+      setGenClient(String(clientList[0].id));
+    }
   }, [clientList, genClient]);
 
   function pollForDrafts() {
@@ -522,10 +524,24 @@ export default function Digests() {
     pollRef.current = setInterval(() => { load(); if (++n >= 12) clearInterval(pollRef.current); }, 6000);
   }
 
-  async function generate({ clientId, reportType = 'weekly', force }) {
+  async function generate({ clientId, reportType = 'weekly', force, singleClient = false }) {
+    if (singleClient && !clientId) {
+      toast('Please select a client first.', { type: 'error' });
+      return;
+    }
     try {
-      await api.post('/api/digests/generate', { clientId: clientId || undefined, reportType, force });
-      toast('Report generation started. Drafts will appear shortly.', { type: 'info', title: 'Generating draft' });
+      await api.post('/api/digests/generate', {
+        ...(clientId ? { clientId } : {}),
+        reportType,
+        force,
+        singleClient,
+      });
+      toast(
+        singleClient
+          ? `Generating ${reportType} draft for selected client…`
+          : `Generating ${reportType} drafts…`,
+        { type: 'info', title: 'Generating draft' }
+      );
       pollForDrafts();
     } catch (err) {
       toast(errText(err), { type: 'error', title: 'Generation failed' });
@@ -534,10 +550,15 @@ export default function Digests() {
 
   const filteredDigests = useMemo(() => {
     if (!digests) return [];
-    if (statusFilter === 'all') return digests;
-    if (statusFilter === 'draft') return digests.filter(d => d.status === 'draft' || d.status === 'failed');
-    return digests.filter(d => d.status === statusFilter);
-  }, [digests, statusFilter]);
+    return digests.filter(d => {
+      if (statusFilter === 'draft' && d.status !== 'draft' && d.status !== 'failed') return false;
+      if (statusFilter !== 'all' && statusFilter !== 'draft' && d.status !== statusFilter) return false;
+      if (clientFilter !== 'all' && String(d.clientId) !== String(clientFilter)) return false;
+      const rType = d.reportType || (String(d.weekKey || '').startsWith('monthly-') ? 'monthly' : 'weekly');
+      if (typeFilter !== 'all' && rType !== typeFilter) return false;
+      return true;
+    });
+  }, [digests, statusFilter, clientFilter, typeFilter]);
 
   if (!isAdmin) {
     return (
@@ -576,7 +597,7 @@ export default function Digests() {
             <Toggle
               checked={testing}
               onChange={setTesting}
-              label={testing ? 'Testing mode: ON (nothing goes to clients)' : 'Testing mode: OFF (Approve & send delivers to clients)'}
+              label={testing ? 'Testing & Draft Generator: ON' : 'Testing & Draft Generator: OFF'}
             />
             {testing && (
               <div style={{ marginTop: 14 }}>
@@ -628,6 +649,15 @@ export default function Digests() {
             />
 
             <div className="controls-row">
+              <select className="client-switcher" aria-label="Filter by client" value={clientFilter} onChange={e => setClientFilter(e.target.value)}>
+                <option value="all">All clients</option>
+                {clientList.map(c => <option key={c.id} value={c.id}>{c.name}</option>)}
+              </select>
+              <select className="client-switcher" aria-label="Filter by report type" value={typeFilter} onChange={e => setTypeFilter(e.target.value)}>
+                <option value="all">All types</option>
+                <option value="weekly">Weekly only</option>
+                <option value="monthly">Monthly only</option>
+              </select>
               <button type="button" className="btn btn-secondary btn-sm" onClick={load}>
                 <RefreshCw size={13} /> Refresh
               </button>
@@ -679,7 +709,7 @@ export default function Digests() {
         onClose={() => setConfirmGen(false)}
         onConfirm={() => {
           setConfirmGen(false);
-          generate({ clientId: genClient, reportType: genType, force: true });
+          generate({ clientId: genClient, reportType: genType, force: true, singleClient: true });
         }}
         title="Generate fresh draft"
         message={`Generate a fresh ${genType} draft now? This replaces the current ${genType} draft for the selected client using live GA4, Search Console & CMS data.`}

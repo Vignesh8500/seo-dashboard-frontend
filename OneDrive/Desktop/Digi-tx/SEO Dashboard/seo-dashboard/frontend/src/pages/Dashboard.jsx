@@ -263,7 +263,7 @@ export default function Dashboard() {
         </div>
 
         <button type="button" className="btn btn-secondary btn-sm" onClick={handleRefresh} disabled={refreshing}>
-          <RefreshCw size={14} className={refreshing ? 'spinner' : ''} />
+          <RefreshCw size={14} className={refreshing ? 'spin-icon' : ''} />
           {refreshing ? 'Syncing…' : 'Refresh data'}
         </button>
       </div>
