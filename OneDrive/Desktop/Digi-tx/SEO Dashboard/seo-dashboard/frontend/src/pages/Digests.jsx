@@ -205,42 +205,72 @@ function DigestCard({ digest, isAdmin, testing, testEmail, testSlack, onChanged 
       {error && <div className="alert alert-error" style={{ marginTop: 10 }}>{error}</div>}
 
       {editable && (
-        <div className="controls-row" style={{ marginTop: 14 }}>
-          {testing ? (
-            <button type="button" className="btn btn-sm" disabled={busy} onClick={sendTest}>
-              <Send size={13} /> Send test
+        <div style={{ marginTop: 14 }}>
+          <div className="controls-row">
+            <button
+              type="button"
+              className="btn btn-sm"
+              disabled={busy || reportType !== 'monthly' || targets.length === 0}
+              title={
+                reportType !== 'monthly'
+                  ? 'Only Monthly reports can be sent to clients. Weekly reports are team-only.'
+                  : targets.length === 0
+                    ? 'Add client email recipients or a Slack webhook in Delivery Settings first.'
+                    : `Send to ${targets.join(' and ')}`
+              }
+              onClick={() => setConfirmState('approve')}
+            >
+              <Send size={13} /> {digest.status === 'failed' ? 'Retry Send to Client' : 'Send to Client'}
             </button>
-          ) : (
-            <button type="button" className="btn btn-sm" disabled={busy || targets.length === 0} onClick={() => setConfirmState('approve')}>
-              <Send size={13} /> {digest.status === 'failed' ? 'Retry failed channels' : 'Approve & send to client'}
+
+            <button
+              type="button"
+              className="btn btn-secondary btn-sm"
+              disabled={busy || digest.teamCount === 0}
+              title={digest.teamCount === 0 ? 'Add team emails in Delivery Settings first.' : `Send to ${digest.teamCount} team recipient(s)`}
+              onClick={() => setConfirmState('team')}
+            >
+              <Send size={13} /> {digest.teamDelivery?.status === 'sent' ? 'Resend to Team' : 'Send to Team'}
             </button>
-          )}
-          <button
-            type="button"
-            className="btn btn-secondary btn-sm"
-            disabled={busy || !dirty}
-            onClick={() => run(async () => { await save(); toast('Draft saved.', { type: 'success' }); await onChanged(); })}
-          >
-            Save edits
-          </button>
-          <button type="button" className="btn btn-secondary btn-sm" disabled={busy} onClick={() => setConfirmState('discard')}>
-            Discard
-          </button>
-          {!testing && (
-            <span className="muted-sm">
-              {targets.length ? `Recipients: ${targets.join(' + ')}` : 'No client recipients or Slack configured yet.'}
-            </span>
-          )}
+
+            {testing && (
+              <button type="button" className="btn btn-secondary btn-sm" disabled={busy} onClick={sendTest}>
+                Send test
+              </button>
+            )}
+
+            <button
+              type="button"
+              className="btn btn-secondary btn-sm"
+              disabled={busy || !dirty}
+              onClick={() => run(async () => { await save(); toast('Draft saved.', { type: 'success' }); await onChanged(); })}
+            >
+              Save edits
+            </button>
+
+            <button type="button" className="btn btn-secondary btn-sm" disabled={busy} onClick={() => setConfirmState('discard')}>
+              Discard
+            </button>
+          </div>
+
+          <p className="form-hint" style={{ marginTop: 8 }}>
+            {reportType !== 'monthly'
+              ? 'Weekly report: Send to Client is disabled — only Monthly reports can be sent to clients.'
+              : targets.length
+                ? `Client recipients: ${targets.join(' + ')}`
+                : 'No client email recipients or Slack configured in Delivery Settings.'}
+            {digest.teamCount > 0 ? ` · Team recipients: ${digest.teamCount}` : ''}
+          </p>
         </div>
       )}
 
-      {digest.teamCount > 0 && digest.status !== 'discarded' && (
+      {!editable && digest.teamCount > 0 && digest.status !== 'discarded' && (
         <div className="controls-row" style={{ marginTop: 10 }}>
           <button type="button" className="btn btn-secondary btn-sm" disabled={busy} onClick={() => setConfirmState('team')}>
-            {digest.teamDelivery?.status === 'sent' ? 'Resend to team' : 'Send to team now'}
+            {digest.teamDelivery?.status === 'sent' ? 'Resend to Team' : 'Send to Team'}
           </button>
           <span className="muted-sm">
-            {digest.teamCount} team recipient{digest.teamCount > 1 ? 's' : ''} · {reportType === 'monthly' ? 'auto-sent on 1st of month' : 'auto-sent on Mondays'}
+            {digest.teamCount} team recipient{digest.teamCount > 1 ? 's' : ''}
           </span>
         </div>
       )}
@@ -469,17 +499,12 @@ export default function Digests() {
   const setTestEmail = v => { setTestEmailState(v); store.set('digest-test-email', v); };
 
   const load = useCallback(async () => {
+    if (!isAdmin) return;
     try {
-      if (isAdmin) {
-        const [d, s] = await Promise.all([api.get('/api/digests'), api.get('/api/delivery')]);
-        setDigests(d.data);
-        setDelivery(s.data);
-        setClientList(s.data.map(c => ({ id: c.id, name: c.name })));
-      } else {
-        const [d, c] = await Promise.all([api.get('/api/digests'), api.get('/api/clients')]);
-        setDigests(d.data);
-        setClientList(c.data);
-      }
+      const [d, s] = await Promise.all([api.get('/api/digests'), api.get('/api/delivery')]);
+      setDigests(d.data);
+      setDelivery(s.data);
+      setClientList(s.data.map(c => ({ id: c.id, name: c.name })));
       setError(null);
     } catch (err) {
       setError(errText(err));
@@ -513,6 +538,16 @@ export default function Digests() {
     if (statusFilter === 'draft') return digests.filter(d => d.status === 'draft' || d.status === 'failed');
     return digests.filter(d => d.status === statusFilter);
   }, [digests, statusFilter]);
+
+  if (!isAdmin) {
+    return (
+      <EmptyState
+        icon={FileText}
+        title="Admin access required"
+        description="Only administrators can generate or send SEO reports. Team members and clients can view dashboards."
+      />
+    );
+  }
 
   return (
     <div>

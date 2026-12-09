@@ -82,7 +82,7 @@ export default function App() {
             <Route path="/" element={<RequireAuth theme={theme} setTheme={setTheme}><ClientList /></RequireAuth>} />
             <Route path="/add" element={<RequireAuth adminOnly theme={theme} setTheme={setTheme}><AddClient /></RequireAuth>} />
             <Route path="/users" element={<RequireAuth adminOnly theme={theme} setTheme={setTheme}><Users /></RequireAuth>} />
-            <Route path="/digests" element={<RequireAuth theme={theme} setTheme={setTheme}><Digests /></RequireAuth>} />
+            <Route path="/digests" element={<RequireAuth adminOnly theme={theme} setTheme={setTheme}><Digests /></RequireAuth>} />
             <Route path="/dashboard/:clientId" element={<RequireAuth theme={theme} setTheme={setTheme}><Dashboard /></RequireAuth>} />
             <Route path="*" element={<Navigate to="/" replace />} />
           </Routes>

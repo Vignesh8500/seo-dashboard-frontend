@@ -17,9 +17,9 @@ export default function Sidebar({ collapsed, setCollapsed, setMobileOpen }) {
 
   const navItems = [
     { to: '/', label: 'Clients', icon: LayoutGrid, end: true, section: 'Workspace' },
-    { to: '/digests', label: 'SEO Reports', icon: FileText, section: 'Workspace' },
     ...(isAdmin
       ? [
+          { to: '/digests', label: 'SEO Reports', icon: FileText, section: 'Administration' },
           { to: '/add', label: 'Add Client', icon: PlusCircle, section: 'Administration' },
           { to: '/users', label: 'Team & Access', icon: Users, section: 'Administration' },
         ]
