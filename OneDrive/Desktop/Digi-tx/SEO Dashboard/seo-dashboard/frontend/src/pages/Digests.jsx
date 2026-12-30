@@ -613,6 +613,7 @@ export default function Digests() {
   const [genType, setGenType] = useState('weekly');
   const [monthRange, setMonthRange] = useState(() => prevMonthRange());
   const [monthModalOpen, setMonthModalOpen] = useState(false);
+  const [monthModalBulk, setMonthModalBulk] = useState(false);
   const [draftRange, setDraftRange] = useState(() => prevMonthRange());
   const [rangeError, setRangeError] = useState(null);
   const [confirmGen, setConfirmGen] = useState(false);
@@ -690,13 +691,20 @@ export default function Digests() {
       return;
     }
     try {
-      await api.post('/api/digests/generate', {
+      const res = await api.post('/api/digests/generate', {
         ...(clientId ? { clientId } : {}),
         reportType,
         force,
         singleClient,
         ...(reportType === 'monthly' && start && end ? { start, end } : {}),
       });
+      if (reportType === 'monthly' && start && end && res.data?.start !== start) {
+        toast(
+          'Your backend server is still running an older version without custom date support. Push & redeploy backend/index.js to Render (or point VITE_API_URL to your updated backend).',
+          { type: 'error', title: 'Backend update required', duration: 9000 }
+        );
+        return;
+      }
       setLiveNow(Date.now());
       startStatusPolling();
     } catch (err) {
@@ -707,13 +715,15 @@ export default function Digests() {
   function handleSelectGenType(nextType) {
     setGenType(nextType);
     if (nextType === 'monthly') {
+      setMonthModalBulk(false);
       setDraftRange(monthRange);
       setRangeError(null);
       setMonthModalOpen(true);
     }
   }
 
-  function openMonthCalendar() {
+  function openMonthCalendar(bulk = false) {
+    setMonthModalBulk(bulk);
     setDraftRange(monthRange);
     setRangeError(null);
     setMonthModalOpen(true);
@@ -730,14 +740,11 @@ export default function Digests() {
     setRangeError(null);
     setMonthModalOpen(false);
     if (andGenerate) {
-      generate({
-        clientId: genClient,
-        reportType: 'monthly',
-        force: true,
-        singleClient: true,
-        start: next.start,
-        end: next.end,
-      });
+      generate(
+        monthModalBulk
+          ? { reportType: 'monthly', force: true, start: next.start, end: next.end }
+          : { clientId: genClient, reportType: 'monthly', force: true, singleClient: true, start: next.start, end: next.end }
+      );
     }
   }
 
@@ -816,7 +823,7 @@ export default function Digests() {
                     <option value="monthly">Monthly report</option>
                   </select>
                   {genType === 'monthly' && (
-                    <button type="button" className="btn btn-secondary btn-sm" onClick={openMonthCalendar} title="Change custom Monthly date range">
+                    <button type="button" className="btn btn-secondary btn-sm" onClick={() => openMonthCalendar(false)} title="Change custom Monthly date range">
                       <Calendar size={13} /> {formatDay(monthRange.start)} – {formatDay(monthRange.end)}
                     </button>
                   )}
@@ -870,7 +877,7 @@ export default function Digests() {
                   <button type="button" className="btn btn-secondary btn-sm" onClick={() => generate({ reportType: 'weekly', force: false })}>
                     Create weekly drafts
                   </button>
-                  <button type="button" className="btn btn-secondary btn-sm" onClick={() => generate({ reportType: 'monthly', force: false })}>
+                  <button type="button" className="btn btn-secondary btn-sm" onClick={() => openMonthCalendar(true)}>
                     Create monthly drafts
                   </button>
                 </>
@@ -921,10 +928,10 @@ export default function Digests() {
             <button
               type="button"
               className="btn btn-sm"
-              disabled={!genClient || genStatus?.running}
+              disabled={(!monthModalBulk && !genClient) || genStatus?.running}
               onClick={() => applyMonthRange(true)}
             >
-              <Sparkles size={13} /> Generate Monthly Draft
+              <Sparkles size={13} /> {monthModalBulk ? 'Generate Monthly Drafts' : 'Generate Monthly Draft'}
             </button>
           </>
         }
