@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { FileText, Send, RefreshCw, Eye, Edit3, Trash2, Sparkles, Clock, CheckCircle2, AlertCircle, X } from 'lucide-react';
+import { FileText, Send, RefreshCw, Eye, Edit3, Trash2, Sparkles, Clock, CheckCircle2, AlertCircle, X, Calendar } from 'lucide-react';
 import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import api from '../api';
@@ -8,6 +8,7 @@ import { formatDay, errText } from '../utils/format';
 import Badge from '../components/ui/Badge';
 import ConfirmDialog from '../components/ui/ConfirmDialog';
 import EmptyState from '../components/ui/EmptyState';
+import Modal from '../components/ui/Modal';
 import Tabs from '../components/ui/Tabs';
 import { CardSkeleton } from '../components/ui/Skeleton';
 
@@ -27,6 +28,48 @@ const store = {
   get: (k, d) => { try { return localStorage.getItem(k) ?? d; } catch { return d; } },
   set: (k, v) => { try { localStorage.setItem(k, v); } catch { /* ignore */ } },
 };
+
+const DAY_MS = 86400000;
+const utcYesterday = () => new Date(Date.now() - DAY_MS).toISOString().slice(0, 10);
+
+function prevMonthRange() {
+  const now = new Date();
+  const y = now.getUTCFullYear();
+  const m = now.getUTCMonth();
+  const start = new Date(Date.UTC(y, m - 1, 1)).toISOString().slice(0, 10);
+  const end = new Date(Date.UTC(y, m, 0)).toISOString().slice(0, 10);
+  return { start, end };
+}
+
+function thisMonthSoFarRange() {
+  const yest = new Date(Date.now() - DAY_MS);
+  const start = new Date(Date.UTC(yest.getUTCFullYear(), yest.getUTCMonth(), 1)).toISOString().slice(0, 10);
+  return { start, end: yest.toISOString().slice(0, 10) };
+}
+
+function last30DaysRange() {
+  const endMs = Date.now() - DAY_MS;
+  const startMs = endMs - 29 * DAY_MS;
+  return {
+    start: new Date(startMs).toISOString().slice(0, 10),
+    end: new Date(endMs).toISOString().slice(0, 10),
+  };
+}
+
+function validateDateRange(start, end) {
+  if (!start || !end) return 'Select both a From date and a To date.';
+  const maxEnd = utcYesterday();
+  if (start > end) return 'From date must be on or before To date.';
+  if (end > maxEnd) return `To date must be on or before ${maxEnd} (yesterday).`;
+  const days = Math.round((Date.parse(`${end}T00:00:00Z`) - Date.parse(`${start}T00:00:00Z`)) / DAY_MS) + 1;
+  if (days > 365) return 'Select a date range of 365 days or less.';
+  return null;
+}
+
+function rangeDayCount(start, end) {
+  if (!start || !end || start > end) return 0;
+  return Math.round((Date.parse(`${end}T00:00:00Z`) - Date.parse(`${start}T00:00:00Z`)) / DAY_MS) + 1;
+}
 
 function Toggle({ checked, onChange, disabled, label }) {
   return (
@@ -449,7 +492,7 @@ function DeliveryRow({ row, onSaved }) {
           onChange={v => save({ autoSendToClient: v }, `Automatic send to client ${v ? 'ON' : 'OFF'} for ${row.name}.`)}
         />
         <p className="form-hint" style={{ marginTop: 6, marginBottom: 0 }}>
-          Drafts are always saved without sending emails automatically. Only an admin clicking <strong>Send to Team</strong> or <strong>Send to Client</strong> (Monthly only) triggers email delivery.
+          Weekly reports (when ON) are sent automatically to team emails every Monday at 08:00 IST. Monthly reports save as drafts for Admin review and manual <strong>Send to Client</strong>.
         </p>
       </div>
 
@@ -568,6 +611,10 @@ export default function Digests() {
   const [testSlack, setTestSlack] = useState(false);
   const [genClient, setGenClient] = useState('');
   const [genType, setGenType] = useState('weekly');
+  const [monthRange, setMonthRange] = useState(() => prevMonthRange());
+  const [monthModalOpen, setMonthModalOpen] = useState(false);
+  const [draftRange, setDraftRange] = useState(() => prevMonthRange());
+  const [rangeError, setRangeError] = useState(null);
   const [confirmGen, setConfirmGen] = useState(false);
   const [genStatus, setGenStatus] = useState(null);
   const [liveNow, setLiveNow] = useState(Date.now());
@@ -637,7 +684,7 @@ export default function Digests() {
     pollRef.current = setInterval(fetchStatus, 1200);
   }
 
-  async function generate({ clientId, reportType = 'weekly', force, singleClient = false }) {
+  async function generate({ clientId, reportType = 'weekly', force, singleClient = false, start = null, end = null }) {
     if (singleClient && !clientId) {
       toast('Please select a client first.', { type: 'error' });
       return;
@@ -648,11 +695,49 @@ export default function Digests() {
         reportType,
         force,
         singleClient,
+        ...(reportType === 'monthly' && start && end ? { start, end } : {}),
       });
       setLiveNow(Date.now());
       startStatusPolling();
     } catch (err) {
       toast(errText(err), { type: 'error', title: 'Generation failed' });
+    }
+  }
+
+  function handleSelectGenType(nextType) {
+    setGenType(nextType);
+    if (nextType === 'monthly') {
+      setDraftRange(monthRange);
+      setRangeError(null);
+      setMonthModalOpen(true);
+    }
+  }
+
+  function openMonthCalendar() {
+    setDraftRange(monthRange);
+    setRangeError(null);
+    setMonthModalOpen(true);
+  }
+
+  function applyMonthRange(andGenerate = false) {
+    const err = validateDateRange(draftRange.start, draftRange.end);
+    if (err) {
+      setRangeError(err);
+      return;
+    }
+    const next = { start: draftRange.start, end: draftRange.end };
+    setMonthRange(next);
+    setRangeError(null);
+    setMonthModalOpen(false);
+    if (andGenerate) {
+      generate({
+        clientId: genClient,
+        reportType: 'monthly',
+        force: true,
+        singleClient: true,
+        start: next.start,
+        end: next.end,
+      });
     }
   }
 
@@ -726,10 +811,15 @@ export default function Digests() {
                   <select className="client-switcher" value={genClient} onChange={e => setGenClient(e.target.value)}>
                     {clientList.map(c => <option key={c.id} value={c.id}>{c.name}</option>)}
                   </select>
-                  <select className="client-switcher" value={genType} onChange={e => setGenType(e.target.value)}>
+                  <select className="client-switcher" value={genType} onChange={e => handleSelectGenType(e.target.value)}>
                     <option value="weekly">Weekly report</option>
                     <option value="monthly">Monthly report</option>
                   </select>
+                  {genType === 'monthly' && (
+                    <button type="button" className="btn btn-secondary btn-sm" onClick={openMonthCalendar} title="Change custom Monthly date range">
+                      <Calendar size={13} /> {formatDay(monthRange.start)} – {formatDay(monthRange.end)}
+                    </button>
+                  )}
                   <button
                     type="button"
                     className="btn btn-sm"
@@ -818,15 +908,100 @@ export default function Digests() {
         </>
       )}
 
+      <Modal
+        open={monthModalOpen}
+        onClose={() => setMonthModalOpen(false)}
+        title="Select Monthly Report Date Range"
+        subtitle="Pick a From date and To date to build this Monthly SEO report"
+        size="sm"
+        footer={
+          <>
+            <button type="button" className="btn btn-secondary btn-sm" onClick={() => setMonthModalOpen(false)}>Cancel</button>
+            <button type="button" className="btn btn-secondary btn-sm" onClick={() => applyMonthRange(false)}>Apply range</button>
+            <button
+              type="button"
+              className="btn btn-sm"
+              disabled={!genClient || genStatus?.running}
+              onClick={() => applyMonthRange(true)}
+            >
+              <Sparkles size={13} /> Generate Monthly Draft
+            </button>
+          </>
+        }
+      >
+        <div className="controls-row" style={{ marginBottom: 14, gap: 6 }}>
+          <button
+            type="button"
+            className="btn btn-secondary btn-xs"
+            onClick={() => { setDraftRange(prevMonthRange()); setRangeError(null); }}
+          >
+            Previous month
+          </button>
+          <button
+            type="button"
+            className="btn btn-secondary btn-xs"
+            onClick={() => { setDraftRange(thisMonthSoFarRange()); setRangeError(null); }}
+          >
+            This month so far
+          </button>
+          <button
+            type="button"
+            className="btn btn-secondary btn-xs"
+            onClick={() => { setDraftRange(last30DaysRange()); setRangeError(null); }}
+          >
+            Last 30 days
+          </button>
+        </div>
+
+        <div className="grid grid-2">
+          <div className="form-group">
+            <label>From date</label>
+            <input
+              type="date"
+              value={draftRange.start}
+              max={utcYesterday()}
+              onChange={e => { setDraftRange(r => ({ ...r, start: e.target.value })); setRangeError(null); }}
+            />
+          </div>
+          <div className="form-group">
+            <label>To date</label>
+            <input
+              type="date"
+              value={draftRange.end}
+              max={utcYesterday()}
+              onChange={e => { setDraftRange(r => ({ ...r, end: e.target.value })); setRangeError(null); }}
+            />
+          </div>
+        </div>
+
+        {rangeError ? (
+          <div className="alert alert-error" style={{ marginBottom: 0 }}>{rangeError}</div>
+        ) : (
+          <p className="muted-sm" style={{ margin: 0 }}>
+            Selected: <strong>{formatDay(draftRange.start)} – {formatDay(draftRange.end)}</strong> ({rangeDayCount(draftRange.start, draftRange.end)} days) · Compared against the equal preceding period.
+          </p>
+        )}
+      </Modal>
+
       <ConfirmDialog
         open={confirmGen}
         onClose={() => setConfirmGen(false)}
         onConfirm={() => {
           setConfirmGen(false);
-          generate({ clientId: genClient, reportType: genType, force: true, singleClient: true });
+          generate({
+            clientId: genClient,
+            reportType: genType,
+            force: true,
+            singleClient: true,
+            ...(genType === 'monthly' ? { start: monthRange.start, end: monthRange.end } : {}),
+          });
         }}
         title="Generate fresh draft"
-        message={`Generate a fresh ${genType} draft now? This replaces the current ${genType} draft for the selected client using live GA4, Search Console & CMS data.`}
+        message={
+          genType === 'monthly'
+            ? `Generate a fresh monthly draft (${formatDay(monthRange.start)} – ${formatDay(monthRange.end)}) for the selected client?`
+            : 'Generate a fresh weekly draft for the selected client using live GA4, Search Console & CMS data?'
+        }
         confirmLabel="Generate draft"
       />
     </div>
