@@ -434,7 +434,7 @@ function DigestCard({ digest, isAdmin, testing, testEmail, testSlack, onChanged 
   );
 }
 
-function DeliveryRow({ row, onSaved }) {
+function DeliveryRow({ row, weeklyTime, onSaved }) {
   const { toast } = useToast();
   const [webhook, setWebhook] = useState('');
   const [emails, setEmails] = useState((row.emailRecipients || []).join(', '));
@@ -492,7 +492,7 @@ function DeliveryRow({ row, onSaved }) {
           onChange={v => save({ autoSendToClient: v }, `Automatic send to client ${v ? 'ON' : 'OFF'} for ${row.name}.`)}
         />
         <p className="form-hint" style={{ marginTop: 6, marginBottom: 0 }}>
-          Weekly reports (when ON) are sent automatically to team emails every Monday at 08:00 IST. Monthly reports save as drafts for Admin review and manual <strong>Send to Client</strong>.
+          Weekly reports (when ON) are sent automatically to team emails every Monday at <strong>{weeklyTime} IST</strong>. Monthly reports save as drafts for Admin review and manual <strong>Send to Client</strong>.
         </p>
       </div>
 
@@ -619,6 +619,9 @@ export default function Digests() {
   const [confirmGen, setConfirmGen] = useState(false);
   const [genStatus, setGenStatus] = useState(null);
   const [liveNow, setLiveNow] = useState(Date.now());
+  const [weeklyTime, setWeeklyTime] = useState('08:00');
+  const [scheduleInput, setScheduleInput] = useState('08:00');
+  const [savingSchedule, setSavingSchedule] = useState(false);
   const pollRef = useRef(null);
   const wasRunningRef = useRef(false);
 
@@ -628,15 +631,39 @@ export default function Digests() {
   const load = useCallback(async () => {
     if (!isAdmin) return;
     try {
-      const [d, s] = await Promise.all([api.get('/api/digests'), api.get('/api/delivery')]);
+      const [d, s, w] = await Promise.all([
+        api.get('/api/digests'),
+        api.get('/api/delivery'),
+        api.get('/api/settings/weekly-schedule').catch(() => ({ data: { time: '08:00' } })),
+      ]);
       setDigests(d.data);
       setDelivery(s.data);
       setClientList(s.data.map(c => ({ id: c.id, name: c.name })));
+      if (w?.data?.time) {
+        setWeeklyTime(w.data.time);
+        setScheduleInput(w.data.time);
+      }
       setError(null);
     } catch (err) {
       setError(errText(err));
     }
   }, [isAdmin]);
+
+  async function saveWeeklySchedule(e) {
+    e.preventDefault();
+    if (!scheduleInput) return;
+    setSavingSchedule(true);
+    try {
+      const res = await api.put('/api/settings/weekly-schedule', { time: scheduleInput });
+      setWeeklyTime(res.data.time);
+      setScheduleInput(res.data.time);
+      toast(`Weekly team report scheduled for every Monday at ${res.data.time} IST.`, { type: 'success', title: 'Schedule saved' });
+    } catch (err) {
+      toast(errText(err, 'Could not update schedule time.'), { type: 'error', title: 'Save failed' });
+    } finally {
+      setSavingSchedule(false);
+    }
+  }
 
   const fetchStatus = useCallback(async () => {
     if (!isAdmin) return;
@@ -909,9 +936,35 @@ export default function Digests() {
 
       {isAdmin && tab === 'delivery' && (
         <>
+          <form className="panel" onSubmit={saveWeeklySchedule} style={{ marginBottom: 16 }}>
+            <div className="panel-header">
+              <div>
+                <h3 className="panel-title">Weekly Team Report Schedule</h3>
+                <p className="panel-subtitle">
+                  Automatically sends enabled Weekly reports to team emails every Monday at <strong>{weeklyTime} IST</strong>
+                </p>
+              </div>
+              <Badge tone="accent">Admin only</Badge>
+            </div>
+            <div className="controls-row" style={{ alignItems: 'flex-end' }}>
+              <div className="form-group" style={{ marginBottom: 0, minWidth: 180 }}>
+                <label>Select time (Every Monday · IST)</label>
+                <input
+                  type="time"
+                  required
+                  value={scheduleInput}
+                  onChange={e => setScheduleInput(e.target.value)}
+                />
+              </div>
+              <button type="submit" className="btn btn-sm" disabled={savingSchedule || scheduleInput === weeklyTime}>
+                <Clock size={13} /> {savingSchedule ? 'Saving…' : 'Save time'}
+              </button>
+            </div>
+          </form>
+
           {!delivery && !error && <CardSkeleton height={240} />}
           {delivery && delivery.length === 0 && <EmptyState title="No clients yet" description="Add a client first to configure report delivery." />}
-          {delivery && delivery.map(r => <DeliveryRow key={r.id} row={r} onSaved={load} />)}
+          {delivery && delivery.map(r => <DeliveryRow key={r.id} row={r} weeklyTime={weeklyTime} onSaved={load} />)}
         </>
       )}
 
